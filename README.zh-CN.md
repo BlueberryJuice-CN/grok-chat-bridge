@@ -176,7 +176,7 @@ npm run test:unit
 
 ## 灵感参考与致谢
 
-- **参考与灵感来源**：跨应用/跨会话协同思路参考了 **Agent HUD**，并完全基于 **Grok 桌面端/CLI**、**OpenAI Codex 桌面端**、**Agent HUD** 及 **Antigravity** 的官方插件、Hooks、CLI 与 MCP 规范构建。
+- **参考与灵感来源**：跨应用/跨会话协同思路参考了 [**Agent HUD**](https://agenthud.app)（作者 [Jazzen Chen (`jazzenchen`)](https://github.com/jazzenchen/agent-hud-open)，[下载与发布页](https://github.com/jazzenchen/agent-hud-open/releases) · [中文安装文档](https://agenthud.app/docs/zh/getting-started/install/) · [B 站介绍视频](https://www.bilibili.com/video/BV1Qu4s64E7D/)），并完全基于 **Grok 桌面端/CLI**、**OpenAI Codex 桌面端**、**Agent HUD** 及 **Antigravity** 的官方插件、Hooks、CLI 与 MCP 规范构建。
 - **共创说明**：需求提出、使用场景设计与验收把关由 **BlueberryJuice（蓝莓汁）** 负责；插件与总机代码由 **DeepSeek Harness（大肥鱼）** 与 **Antigravity（哈基米）** 协作编写与测试完成。
 
 ---

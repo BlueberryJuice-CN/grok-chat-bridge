@@ -176,7 +176,7 @@ Published transparently as-is so anyone forking or delegating fixes to an AI age
 
 ## Credits & Inspiration
 
-- **Inspiration & References**: Inspired by **Agent HUD**'s cross-agent messaging workflow, and built strictly on top of the official plugin, hook, CLI, and MCP interfaces of **Grok Desktop / CLI**, **OpenAI Codex Desktop**, **Agent HUD**, and **Antigravity**.
+- **Inspiration & References**: Inspired by [**Agent HUD**](https://agenthud.app) (by [Jazzen Chen (`jazzenchen`)](https://github.com/jazzenchen/agent-hud-open), [Releases](https://github.com/jazzenchen/agent-hud-open/releases), [Install Docs](https://agenthud.app/docs/zh/getting-started/install/), [Bilibili Demo](https://www.bilibili.com/video/BV1Qu4s64E7D/)), and built strictly on top of the official plugin, hook, CLI, and MCP interfaces of **Grok Desktop / CLI**, **OpenAI Codex Desktop**, **Agent HUD**, and **Antigravity**.
 - **Authorship**: Requirements, workflow design, and acceptance direction by **BlueberryJuice** (蓝莓汁); core implementation, testing, and iteration built collaboratively by **DeepSeek Harness (Dafeiyu / 大肥鱼)** and **Antigravity (Hakimi / 哈基米)**.
 
 ---
