@@ -2,15 +2,15 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-> **状态说明：不再维护 / 按现状开源（MIT 协议）**
+> **状态说明：自用边用边修 / 按现状开源（MIT 协议）**
 >
-> 本仓库按**现状（As-Is）**开源发布，供社区参考与复用。原作者不再日常维护，也不处理 Issue / PR。欢迎直接 Fork 接手，或把本仓库交给你的 AI 编程助手（参考 [`AGENTS.md`](AGENTS.md)）自行维护和扩展。
+> 本项目目前在日常使用中**边用边修**，遇到实际反馈的问题会顺手修复并同步到这里；不承诺长期 SLA 或逐条处理 Issue / PR。欢迎直接 Fork 接手，或把本仓库交给你的 AI 编程助手（参考 [`AGENTS.md`](AGENTS.md)）自行维护和扩展。
 
 一个轻量级、仅监听本机回环（`127.0.0.1`）的事件驱动跨应用/跨会话消息总线，用来打通：
 
-- **Grok 桌面端与 CLI** 会话（只读扫描 `sessions_index.json` 与 `~/.grok/sessions/**/summary.json` 免重建导入老会话；通过官方 `grok-app --session-send` + `Stop` Hook 秒接投递，带 FIFO `queued_in_app` 状态机防乱序）；
+- **Grok 桌面端与 CLI** 会话（只读扫描 `sessions_index.json` 与 `~/.grok/sessions/**/summary.json` 免重建导入老会话；开启 `desktopPreferSessionSend: true` 后桌面端优先通过官方 `grok-app --session-send` 可见进窗，带 FIFO `queued_in_app` 状态机防乱序）；
 - **Codex 桌面端** 已打开窗口（经本机官方 Agent HUD MCP stdio 接口在窗口 `idle` 空闲时自动送入，**绝不**打开未开对话或新开 Codex 实例）；
-- **Antigravity 或任意 MCP 客户端**（通过 `bridge_wait_reply` 长连接事件等回执或 `bridge_inbox` 收信，**绝不**探测或调用任何 Antigravity 私有 Language Server 端口与凭证）。
+- **Antigravity**（通过 Agent HUD `agy acp` 启动且 `reachable: true` 的会话空闲时自动进窗；原生桌面窗 `reachable: null` 通过 `bridge_wait_reply` 长连接事件等回执或 `bridge_inbox` 收信，**绝不**探测或调用任何 Antigravity 私有 Language Server 端口与凭证）。
 
 消息只传**精简增量短卡片**（携带 `stage` 标签和本地文件路径指针 `files`），不搬运大段历史上下文。
 
@@ -40,7 +40,7 @@ grok-chat-bridge/
 ├── grok-plugin/        Grok 插件清单 + .mcp.json / hooks 模板
 ├── scripts/            setup / start / stop / status / breaker / install-plugin / rollback
 ├── lib/                config / client / diff 工具
-└── tests/              unit.js（152 项全离线 mock 断言）+ acceptance.js + mock-grok.js + mock-hud.js
+└── tests/              unit.js（158 项全离线 mock 断言）+ acceptance.js + mock-grok.js + mock-hud.js
 ```
 
 ---
@@ -111,7 +111,7 @@ BRIDGE_SESSION_ID = "codex-main"
 }
 ```
 
-请**不要**开启任何 Antigravity 私有 Language Server 开关。原生 Antigravity 桌面会话通过 `bridge_wait_reply`（长连接等待回执）或 `bridge_inbox` 安全收信。
+请**不要**开启任何 Antigravity 私有 Language Server 开关。通过 **Agent HUD（`agy acp`）** 启动的会话（`reachable: true`）空闲时会自动收到队列消息；原生 Antigravity 桌面会话（`reachable: null`）通过 `bridge_wait_reply`（长连接等待回执）或 `bridge_inbox` 安全收信。
 
 ---
 
@@ -151,11 +151,23 @@ node scripts/breaker.js resume all
 ## 测试
 
 ```bash
-# 全离线 mock 单元/集成测试（152 项断言，不调用真实 Grok / Codex / Agent HUD）
+# 全离线 mock 单元/集成测试（158 项断言，不调用真实 Grok / Codex / Agent HUD）
 npm run test:unit
 ```
 
 `tests/acceptance.js` 为端到端实测脚本，会在 `tmp/` 下创建临时真实 Grok CLI 会话（需要本机已安装并登录 Grok；不会改动已有工作会话）。
+
+---
+
+## 更新记录
+
+### v1.1.1
+- **Grok 桌面端改用可见 `--session-send` 优先（`desktopPreferSessionSend: true`）**：桌面端 `Stop` Hook 不再隐身 `block` 吞信，放行当前回合 120ms 后由总机统一走官方 `grok-app --session-send` 可见进窗，修复界面看起来没反应的问题。
+- **Antigravity 接通 Agent HUD（`agy acp`）空闲自动投递**：通用化 `daemon/codex-hud.js` 与 `daemon/server.js`，同时支持 `codex`（已开且空闲窗口）和 `antigravity`（`reachable: true` 的 `agy acp` 空闲会话）；原生 Antigravity 桌面窗（`reachable: null`）保持零侵入并安全留在队列。
+- **单测扩充**：`tests/unit.js` 新增 `[AB]` 测试段，由 152 项增至 **158 项**全离线 mock 断言。
+
+### v1.1.0
+- 首次开源发布：Grok 桌面/CLI 桥接、Codex 桌面已开窗口空闲自动投递（经 Agent HUD）、双层熔断（软冷却 + 硬刹车）、152 项离线单测。
 
 ---
 

@@ -2,15 +2,15 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-> **Status: Unmaintained / As-Is (MIT License)**
+> **Status: Best-Effort / Dogfooding As-Is (MIT License)**
 >
-> This repository is published **as-is** for reference and community reuse. The original author is no longer actively maintaining it and will not triage issues or pull requests. Feel free to fork it, adapt it, or hand it directly to your own AI coding agent (see [`AGENTS.md`](AGENTS.md)) to maintain and extend.
+> This project is updated opportunistically as the author uses it day to day (issues/bugs encountered in real usage get fixed and synced here). There is no SLA or formal PR/issue triage — feel free to fork it, adapt it, or hand it directly to your own AI coding agent (see [`AGENTS.md`](AGENTS.md)) to maintain and extend.
 
 A lightweight, loopback-only (`127.0.0.1`) event-driven message bus that connects:
 
-- **Grok Desktop & Grok CLI** sessions (auto-discovers existing desktop sessions via `sessions_index.json` + `~/.grok/sessions/**/summary.json`, delivers immediately via official `grok-app --session-send` + `Stop` hook fast-path with a FIFO `queued_in_app` state machine);
+- **Grok Desktop & Grok CLI** sessions (auto-discovers existing desktop sessions via `sessions_index.json` + `~/.grok/sessions/**/summary.json`, delivers visibly via official `grok-app --session-send` when `desktopPreferSessionSend: true` — or `Stop` hook fast-path — with a FIFO `queued_in_app` state machine);
 - **Codex Desktop** already-open windows (auto-delivers when `idle` via the local official Agent HUD MCP stdio server — **never** opens closed threads or spawns new Codex instances);
-- **Antigravity or any other MCP client** (retrieves messages via `bridge_wait_reply` long-lived HTTP wait or `bridge_inbox` — **never** probes private Antigravity Language Server ports or credentials).
+- **Antigravity** (`agy acp` sessions auto-deliver when `reachable: true` and `idle` via Agent HUD MCP; native Antigravity Desktop windows with `reachable: null` retrieve messages via `bridge_wait_reply` or `bridge_inbox` — **never** probes private Antigravity Language Server ports or credentials).
 
 Messages are designed to be **short incremental cards** carrying a `stage` tag and local file path pointers (`files`), instead of pasting large conversation histories between agents.
 
@@ -40,7 +40,7 @@ grok-chat-bridge/
 ├── grok-plugin/        Grok plugin manifest + .mcp.json & hooks templates
 ├── scripts/            setup / start / stop / status / breaker / install-plugin / rollback
 ├── lib/                config / client / diff helpers
-└── tests/              unit.js (152 offline mock assertions) + acceptance.js + mock-grok.js + mock-hud.js
+└── tests/              unit.js (158 offline mock assertions) + acceptance.js + mock-grok.js + mock-hud.js
 ```
 
 ---
@@ -111,7 +111,7 @@ Add a user plugin or MCP config entry pointing to `mcp/server.js`:
 }
 ```
 
-Do **not** enable any Antigravity private Language Server toggle. Native Antigravity desktop sessions receive replies safely via `bridge_wait_reply` (long-lived HTTP wait) or `bridge_inbox`.
+Do **not** enable any Antigravity private Language Server toggle. Sessions launched via **Agent HUD (`agy acp`)** (`reachable: true`) receive queued messages automatically when `idle`. Native Antigravity Desktop sessions (`reachable: null`) receive replies safely via `bridge_wait_reply` (long-lived HTTP wait) or `bridge_inbox`.
 
 ---
 
@@ -151,11 +151,23 @@ node scripts/breaker.js resume all
 ## Testing
 
 ```bash
-# Fully offline mock test suite (152 assertions; does not call real Grok, Codex, or Agent HUD)
+# Fully offline mock test suite (158 assertions; does not call real Grok, Codex, or Agent HUD)
 npm run test:unit
 ```
 
 `tests/acceptance.js` is an end-to-end script that spawns temporary real Grok CLI sessions in `tmp/` (requires a valid local Grok installation and login; never touches existing work sessions).
+
+---
+
+## Changelog
+
+### v1.1.1
+- **Visible Grok Desktop delivery (`desktopPreferSessionSend: true`)**: Stop Hook passes through on Grok Desktop sessions and schedules `pump()` 120ms later so messages arrive via official `grok-app --session-send` visibly in the window (fixes turns appearing silently stuck/unresponsive when injected solely via hidden `Stop` hook blocks).
+- **Antigravity auto-delivery via Agent HUD (`agy acp`)**: Generalized `daemon/codex-hud.js` and `daemon/server.js` to dispatch queued messages to both `codex` (already-open idle windows) and `antigravity` (`reachable: true` `agy acp` idle sessions) without touching private Language Server APIs. Native Antigravity Desktop windows (`reachable: null`) remain untouched and safely queued.
+- **Tests**: Expanded `tests/unit.js` from 152 to **158** offline mock assertions (added `[AB]` suite).
+
+### v1.1.0
+- Initial public release with Grok Desktop/CLI bridge, Codex Desktop idle auto-delivery via Agent HUD, dual-layer circuit breaker (soft cooldown + hard limit), and 152 offline mock assertions.
 
 ---
 

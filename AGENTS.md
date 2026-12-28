@@ -7,7 +7,7 @@
 - `daemon/server.js` — Main loopback HTTP server (`127.0.0.1`), Hook endpoints (`/v1/hook/<hookToken>/<event>`), message queue & atomic claim state machine, Grok wake lifecycle, long-poll `bridge_wait_reply`, Codex HUD dispatch, single-instance lock, graceful shutdown.
 - `daemon/sessions.js` — Read-only scanner for `~/.grok/sessions/**/summary.json` and Grok Desktop `sessions_index.json` (with mtime cache + TTL throttle), alias registration, and desktop↔agent mapping upgrade.
 - `daemon/breaker.js` — Dual-layer anti-loop circuit breaker: optional soft cooldown (`breakerLimit` + `breakerCooldownMs`) with preserved cumulative counter (`total_auto_rounds`) and hard limit (`breakerHardLimit`).
-- `daemon/codex-hud.js` — Lightweight stdio MCP client talking to local `Agent HUD --mcp` to locate **already-open, idle** Codex Desktop windows and deliver queued messages without opening closed threads.
+- `daemon/codex-hud.js` — Lightweight stdio MCP client talking to local `Agent HUD --mcp` to locate **already-open, idle** Codex Desktop windows and **reachable (`agy acp`)** Antigravity sessions, delivering queued messages without opening closed threads or probing private APIs.
 - `daemon/store.js` — Atomic JSON persistence (`state.json`, `messages.json`).
 - `mcp/server.js` — Stdio MCP server exposing `bridge_list_sessions`, `bridge_claim_alias`, `bridge_send`, `bridge_wait_reply`, `bridge_inbox`.
 - `lib/config.js` — Config layering (`defaults < config.json < config.local.json / BRIDGE_CONFIG < env vars`) and auto-detection helpers (`grok`, `grok-app`, `Agent HUD`, Windows system proxy).
@@ -15,7 +15,7 @@
 - `lib/diff.js` — Minimal LCS line diff generator for plugin install backups.
 - `grok-plugin/` — Grok plugin manifest + templates (`.mcp.json.template`, `hooks/hooks.template.json`). Rendered files are gitignored.
 - `scripts/` — `setup.js`, `start.js`, `stop.js`, `status.js`, `breaker.js`, `install-plugin.js`, `rollback.js`.
-- `tests/` — `unit.js` (152 offline mock assertions), `mock-grok.js`, `mock-hud.js`, `mcp-client.js`, `acceptance.js`.
+- `tests/` — `unit.js` (158 offline mock assertions), `mock-grok.js`, `mock-hud.js`, `mcp-client.js`, `acceptance.js`.
 
 ## 2. Hard Safety Invariants (Do Not Break)
 
@@ -44,7 +44,7 @@ Run the full offline suite (no real Grok, Codex, or Agent HUD required):
 npm run test:unit
 ```
 
-Expected: exit code `0`, `152` passing assertions covering state machine, breaker, Stop hook cap, `queued_in_app` FIFO, CLI stale-busy evidence, desktop upgrades, idempotency, single-instance lock, shutdown/restart recovery, soft cooldown + hard limit (`[Z]`), and Codex HUD delivery (`[AA]`).
+Expected: exit code `0`, `158` passing assertions covering state machine, breaker, Stop hook cap, `queued_in_app` FIFO, CLI stale-busy evidence, desktop upgrades, idempotency, single-instance lock, shutdown/restart recovery, soft cooldown + hard limit (`[Z]`), Codex HUD delivery (`[AA]`), and visible Grok desktop `--session-send` + Antigravity HUD delivery (`[AB]`).
 
 ## 5. Known Unfixed Backlog (Good First Tasks)
 

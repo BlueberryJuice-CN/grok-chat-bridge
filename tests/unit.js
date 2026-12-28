@@ -1019,6 +1019,137 @@ async function main() {
     if (hDaemon.exitCode === null) { try { hDaemon.kill(); } catch (e) { /* ignore */ } }
   }
 
+  /* ============ AB. Grok 桌面可见 --session-send 优先 + Antigravity 经 Agent HUD 投递 ============ */
+  console.log('\n[AB] Grok 桌面可见 --session-send 优先 + Antigravity 经 Agent HUD 投递');
+  const P_TMP = path.join(TMP, 'desktop-pref-antigravity-test');
+  const P_DATA = path.join(P_TMP, 'data');
+  const P_MOCK = path.join(P_TMP, 'mock-hud');
+  const P_GROK = path.join(P_TMP, 'grok-home');
+  const P_DESK = path.join(P_TMP, 'desktop');
+  const P_PROJ = path.join(P_TMP, 'project-y');
+  for (const d of [P_DATA, P_MOCK, path.join(P_GROK, 'sessions'), P_DESK, P_PROJ]) fs.mkdirSync(d, { recursive: true });
+  const P_PORT = 19100 + Math.floor(Math.random() * 200);
+  const P_CFG = path.join(P_TMP, 'config.pref.json');
+  const writePState = (sessions) => fs.writeFileSync(path.join(P_MOCK, 'state.json'), JSON.stringify({ sessions }, null, 2));
+  const readPSent = () => {
+    try {
+      return fs.readFileSync(path.join(P_MOCK, 'sent.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    } catch (e) { return []; }
+  };
+  fs.writeFileSync(P_CFG, JSON.stringify({
+    port: P_PORT,
+    dataDir: P_DATA,
+    grokHome: P_GROK,
+    grokSessionsDir: path.join(P_GROK, 'sessions'),
+    desktopDataDir: P_DESK,
+    grokBin: '',
+    grokAppBin: '',
+    agentHudBin: '',
+    agentHudRunner: [NODE_BIN, MOCK_HUD_SCRIPT],
+    codexPollMs: 250,
+    codexIdleRetryMs: 400,
+    desktopPreferSessionSend: true,
+    disableGrokDetection: true,
+    grokRunner: [NODE_BIN, MOCK_SCRIPT],
+    grokAppRunner: [NODE_BIN, MOCK_SCRIPT],
+    grokEnv: { MOCK_DIR },
+    proxy: '',
+    hookToken: HOOK_TOKEN,
+    breakerLimit: 20,
+    breakerCooldownMs: 0,
+    breakerHardLimit: 0,
+    claimLeaseMs: 3000,
+    busyFallbackMs: 1000,
+    wakeTimeoutMs: 5000,
+    maxDeliverAttempts: 3,
+    defaultWaitTimeoutS: 3,
+    maxWaitTimeoutS: 8,
+    scanTtlMs: 0
+  }, null, 2));
+  const pDaemon = spawn(NODE_BIN, [path.join(ROOT, 'daemon', 'server.js')], {
+    cwd: ROOT,
+    env: Object.assign({}, process.env, { BRIDGE_CONFIG: P_CFG, MOCK_HUD_DIR: P_MOCK }),
+    stdio: 'ignore',
+    windowsHide: true
+  });
+  let pRt = null;
+  try {
+    const deadline = Date.now() + 9000;
+    while (Date.now() < deadline) {
+      await sleep(100);
+      try {
+        const hr = await httpJson(P_PORT, 'GET', '/v1/health', { timeoutMs: 800 });
+        if (hr.status === 200 && hr.data && hr.data.ok) {
+          pRt = JSON.parse(fs.readFileSync(path.join(P_DATA, 'daemon.json'), 'utf8'));
+          break;
+        }
+      } catch (e) { /* retry */ }
+    }
+    if (!pRt) throw new Error('pref test daemon failed to start');
+    const pApi = (method, pathname, body, timeoutMs) =>
+      httpJson(P_PORT, method, pathname, { token: pRt.token, body, timeoutMs: timeoutMs || 10000 });
+    const pHook = (ep, body) => pApi('POST', `/v1/hook/${HOOK_TOKEN}/${ep}`, body);
+    const pMsg = async (id) => (await pApi('GET', `/v1/messages/${id}`)).data.message;
+
+    // AB1: Grok 桌面会话忙时 Stop Hook 放行不隐身 block，随后走可见 --session-send 投递
+    await pApi('POST', '/v1/sessions/register', { session_id: 'g-pref-1', client: 'grok-desktop', desktop_session_id: 'desk-pref-1', status: 'active', cwd: P_PROJ });
+    await pApi('POST', '/v1/sessions/register', { session_id: 'sender-ab', client: 'other', status: 'active', cwd: P_PROJ });
+    await pHook('user-prompt', { sessionId: 'g-pref-1', prompt: '用户：忙', promptId: 'p-ab1', cwd: P_PROJ });
+    let pr = await pApi('POST', '/v1/send', { from: 'sender-ab', from_client: 'other', to: 'g-pref-1', text: '可见进窗测试', stage: 's' });
+    const pm1 = pr.data.message_id;
+    const stopRes = await pHook('stop', { sessionId: 'g-pref-1', promptId: 'p-ab1', reason: 'end_turn', cwd: P_PROJ });
+    ok(stopRes.status === 200 && !stopRes.data.decision, 'AB1 desktopPreferSessionSend 下 Stop Hook 放行不隐身 block');
+    await waitUntil(async () => (await pMsg(pm1)).status === 'delivered', 4000, 'AB1 随后经 --session-send 投递');
+    const pm1Done = await pMsg(pm1);
+    ok(pm1Done.delivered_via === 'grok-session-send', 'AB1 delivered_via=grok-session-send（可见进窗）');
+
+    // AB2: Antigravity 原生桌面 reachable:null 绝不侵入
+    writePState([{
+      client: 'antigravity',
+      id: 'antigravity:native-uuid',
+      model: 'gemini-4-neon',
+      project: P_PROJ,
+      reachable: null,
+      reason: '仅当会话由 Agent HUD 通过 agy acp 启动时，Antigravity 才会接收消息。',
+      state: 'idle',
+      title: '原生桌面会话'
+    }]);
+    await pApi('POST', '/v1/sessions/register', { session_id: 'hakimi-v2-chassis', client: 'antigravity', status: 'active', cwd: P_PROJ });
+    pr = await pApi('POST', '/v1/send', { from: 'sender-ab', from_client: 'other', to: 'hakimi-v2-chassis', text: '原生不侵入测试', stage: 's' });
+    const pm2 = pr.data.message_id;
+    await sleep(550);
+    ok(readPSent().length === 0, 'AB2 Antigravity 原生桌面 reachable:null 绝不触发 HUD 投递');
+    ok((await pMsg(pm2)).status === 'queued', 'AB2 原生桌面消息安全保持 queued');
+
+    // AB3: Antigravity 经 Agent HUD (agy acp) 启动且 reachable:true + idle 时自动进窗
+    writePState([{
+      client: 'antigravity',
+      id: 'antigravity:acp-uuid',
+      model: 'gemini-4-neon',
+      project: P_PROJ,
+      reachable: true,
+      reason: 'Agent HUD 通过 agy acp 启动，空闲时接收消息。',
+      state: 'idle',
+      title: 'ACP 会话'
+    }]);
+    // 给一个绑定到该 ACP 会话的新目标立刻触发投递
+    await pApi('POST', '/v1/sessions/register', { session_id: 'hakimi-acp', client: 'antigravity', status: 'active', cwd: P_PROJ });
+    pr = await pApi('POST', '/v1/send', { from: 'sender-ab', from_client: 'other', to: 'hakimi-acp', text: 'ACP 自动进窗测试', stage: 's' });
+    const pm3 = pr.data.message_id;
+    await waitUntil(async () => (await pMsg(pm3)).status === 'delivered', 4000, 'AB3 ACP 空闲自动投递');
+    const pm3Done = await pMsg(pm3);
+    ok(pm3Done.delivered_via === 'agent-hud-antigravity', 'AB3 delivered_via=agent-hud-antigravity');
+    const sentP = readPSent();
+    ok(sentP.length >= 1 && sentP.some((x) => x.args.to === 'antigravity:acp-uuid'), 'AB3 精准投递到 reachable:true 的 Antigravity ACP UUID');
+  } finally {
+    if (pRt) {
+      try { await httpJson(P_PORT, 'POST', '/v1/admin/shutdown', { token: pRt.token, body: {}, timeoutMs: 2000 }); } catch (e) { /* ignore */ }
+    }
+    const dl = Date.now() + 5000;
+    while (Date.now() < dl && pDaemon.exitCode === null) await sleep(80);
+    if (pDaemon.exitCode === null) { try { pDaemon.kill(); } catch (e) { /* ignore */ } }
+  }
+
   console.log(`\n全部通过（${checks} 项断言）。临时数据: ${TMP}`);
 }
 

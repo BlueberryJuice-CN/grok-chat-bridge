@@ -174,13 +174,19 @@ function normPath(p) {
   return s;
 }
 
-/** 仅认可已在 Codex 桌面端实际打开且可达的窗口，绝不触发新开/打开对话。 */
-function isOpenCodexWindow(hs) {
-  if (!hs || hs.client !== 'codex') return false;
+/** 仅认可已在 Agent HUD 中明确可达的窗口；codex 绝不触发新开/打开对话；antigravity 原生桌面(reachable:null)绝不侵入。 */
+function isOpenHudWindow(hs, expectedClient) {
+  if (!hs || hs.client !== expectedClient) return false;
   if (hs.reachable !== true) return false;
-  const reason = String(hs.reason || '');
-  if (/会在.*打开|will open|not open/i.test(reason)) return false;
+  if (expectedClient === 'codex') {
+    const reason = String(hs.reason || '');
+    if (/会在.*打开|will open|not open/i.test(reason)) return false;
+  }
   return true;
+}
+
+function isOpenCodexWindow(hs) {
+  return isOpenHudWindow(hs, 'codex');
 }
 
 function extractTokens(target) {
@@ -237,9 +243,15 @@ function pickUniqueByScore(target, candidates) {
   return null;
 }
 
-function matchOpenCodexSession(target, hudSessions) {
-  const open = (Array.isArray(hudSessions) ? hudSessions : []).filter(isOpenCodexWindow);
-  if (!open.length) return { ok: false, reason: 'no_open_codex_window' };
+function matchOpenHudSession(target, hudSessions, expectedClient) {
+  const clientKind = expectedClient || 'codex';
+  const open = (Array.isArray(hudSessions) ? hudSessions : []).filter((hs) => isOpenHudWindow(hs, clientKind));
+  if (!open.length) {
+    return {
+      ok: false,
+      reason: clientKind === 'antigravity' ? 'no_reachable_antigravity_window' : 'no_open_codex_window'
+    };
+  }
 
   // 规则 1：显式 hud_session_id 或精确 session_id
   if (target.hud_session_id) {
@@ -257,23 +269,29 @@ function matchOpenCodexSession(target, hudSessions) {
     if (sameProj.length > 1) {
       const picked = pickUniqueByScore(target, sameProj);
       if (picked) return { ok: true, session: picked, matched_by: 'cwd_and_name' };
-      return { ok: false, reason: 'ambiguous_codex_window', candidates: sameProj.map((s) => s.id) };
+      return { ok: false, reason: `ambiguous_${clientKind}_window`, candidates: sameProj.map((s) => s.id) };
     }
   }
 
-  // 规则 3：无项目匹配时先按名称唯一命中；再回退 codex-main 单开窗
+  // 规则 3：无项目匹配时先按名称唯一命中；再回退默认单开窗
   const picked = pickUniqueByScore(target, open);
   if (picked) return { ok: true, session: picked, matched_by: 'name' };
-  if (open.length === 1 && target.session_id === 'codex-main') {
+  if (open.length === 1 && (target.session_id === 'codex-main' || target.session_id === 'antigravity-main')) {
     return { ok: true, session: open[0], matched_by: 'single_open_default' };
   }
-  return { ok: false, reason: 'no_matching_codex_window' };
+  return { ok: false, reason: `no_matching_${clientKind}_window` };
+}
+
+function matchOpenCodexSession(target, hudSessions) {
+  return matchOpenHudSession(target, hudSessions, 'codex');
 }
 
 module.exports = {
   resolveHudCommand,
   listHudSessions,
   sendHudMessage,
+  isOpenHudWindow,
+  matchOpenHudSession,
   isOpenCodexWindow,
   matchOpenCodexSession
 };
