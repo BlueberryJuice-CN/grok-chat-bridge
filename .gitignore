@@ -1,0 +1,16 @@
+# 本地配置（含本机路径/端口/代理，不入库）
+config.local.json
+
+# 运行数据（状态、消息、日志、运行时文件）
+data/
+logs/
+
+# 测试与探针临时文件
+tmp/
+
+# 由 scripts/setup.js 按本机配置生成（模板入库）
+grok-plugin/.mcp.json
+grok-plugin/hooks/hooks.json
+
+node_modules/
+*.bak

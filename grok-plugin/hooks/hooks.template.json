@@ -1,0 +1,46 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "http", "url": "{{BASE_URL}}/v1/hook/{{HOOK_TOKEN}}/session-start", "timeout": 10 }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          { "type": "http", "url": "{{BASE_URL}}/v1/hook/{{HOOK_TOKEN}}/user-prompt", "timeout": 10 }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "http", "url": "{{BASE_URL}}/v1/hook/{{HOOK_TOKEN}}/stop", "timeout": 30 }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          { "type": "http", "url": "{{BASE_URL}}/v1/hook/{{HOOK_TOKEN}}/turn-end", "timeout": 10 }
+        ]
+      }
+    ],
+    "StopCancelled": [
+      {
+        "hooks": [
+          { "type": "http", "url": "{{BASE_URL}}/v1/hook/{{HOOK_TOKEN}}/turn-end", "timeout": 10 }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          { "type": "http", "url": "{{BASE_URL}}/v1/hook/{{HOOK_TOKEN}}/session-end", "timeout": 10 }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "bridge": {
+      "command": "{{NODE_BIN}}",
+      "args": ["{{MCP_SERVER}}"],
+      "env": {
+        "BRIDGE_ROOT": "{{ROOT}}"
+      }
+    }
+  }
+}

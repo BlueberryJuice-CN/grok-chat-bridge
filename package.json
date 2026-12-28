@@ -1,0 +1,20 @@
+{
+  "name": "grok-chat-bridge",
+  "version": "1.1.0",
+  "description": "Local loopback message bus bridging Grok Desktop/CLI, Codex Desktop (via Agent HUD), and any MCP client — event-driven, no polling, dual-layer circuit breaker.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "setup": "node scripts/setup.js",
+    "start": "node scripts/start.js",
+    "stop": "node scripts/stop.js",
+    "status": "node scripts/status.js",
+    "breaker": "node scripts/breaker.js",
+    "install-plugin": "node scripts/install-plugin.js",
+    "rollback": "node scripts/rollback.js",
+    "test": "node tests/acceptance.js",
+    "test:unit": "node tests/unit.js"
+  }
+}

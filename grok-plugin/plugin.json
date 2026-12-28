@@ -1,0 +1,10 @@
+{
+  "name": "grok-chat-bridge",
+  "version": "1.0.0",
+  "description": "Event-driven local message bridge: SessionStart/Stop hooks + MCP tools for cross-session and cross-app agent messaging.",
+  "author": {
+    "name": "grok-chat-bridge"
+  },
+  "license": "MIT",
+  "keywords": ["bridge", "mcp", "hooks", "sessions", "multi-agent"]
+}
