@@ -16,6 +16,7 @@ const assert = require('assert');
 const { spawn } = require('child_process');
 const { loadConfig } = require('../lib/config');
 const codexHud = require('../daemon/codex-hud');
+const lockUtil = require('../daemon/lock');
 const { httpJson } = require('../lib/client');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -788,6 +789,130 @@ async function main() {
   const b11 = await send({ from: 'batch-from', to: 'batch-to', text: 'batch msg 11', stage: 'ad' });
   ok(b11.data.paused_by_limit === true && b11.data.message.status === 'paused_by_limit', 'AD4 后续新发的第 11 条仍被熔断拦截');
   await api('POST', '/v1/breaker/resume', { target: 'all' });
+
+  /* ============ AE. 归档首启 revived / 归档 Stop 竞态 / 单实例锁 fail-closed ============ */
+  console.log('\n[AE] 归档首启 revived / 归档 Stop 竞态 / 单实例锁 fail-closed');
+  // AE1: 全新 state.json 下，从未入库的归档桌面会话首次 UserPromptSubmit 置 revived，下次扫盘不再归档
+  writeDesktopIndex([
+    { id: 'desk-af-1', title: '【arch-fresh】全新归档1', agentSessionId: 'arch-fresh-1', projectId: 'p1', updatedAt: new Date().toISOString(), archived: true },
+    { id: 'desk-af-2', title: '【arch-fresh2】全新归档2', agentSessionId: 'arch-fresh-2', projectId: 'p1', updatedAt: new Date().toISOString(), archived: true }
+  ]);
+  let afList = await api('GET', '/v1/sessions?all=true');
+  const stBeforeAf = JSON.parse(fs.readFileSync(path.join(DATA, 'state.json'), 'utf8'));
+  ok(
+    !afList.data.sessions.some((s) => s.session_id === 'arch-fresh-1') && !stBeforeAf.sessions['arch-fresh-1'],
+    'AE1a 全新 state.json 下未导入的归档会话不在列表与 state 中'
+  );
+  r = await hook('user-prompt', { sessionId: 'arch-fresh-1', prompt: '用户：恢复干活', promptId: 'p-af1', cwd: TMP });
+  const stAfterAf1 = JSON.parse(fs.readFileSync(path.join(DATA, 'state.json'), 'utf8'));
+  ok(
+    r.status === 200 && stAfterAf1.sessions['arch-fresh-1'] && stAfterAf1.sessions['arch-fresh-1'].archived === false && stAfterAf1.sessions['arch-fresh-1'].revived === true,
+    'AE1b 首次 UserPromptSubmit 取回归档会话并置 revived=true'
+  );
+  afList = await api('GET', '/v1/sessions?all=true'); // 触发磁盘复扫（索引仍 archived:true）
+  ok(
+    afList.data.sessions.some((s) => s.session_id === 'arch-fresh-1' && s.status === 'active' && s.archived === false),
+    'AE1c 复扫后 arch-fresh-1 仍为 active 且未被重新归档'
+  );
+  r = await api('POST', '/v1/sessions/claim-alias', { session_id: 'arch-fresh-2', client: 'grok', alias: 'arch-fresh-alias', status: 'active' });
+  ok(r.status === 200 && r.data.session.archived === false && r.data.session.status === 'active', 'AE1d claim-alias(active) 取回未导入归档会话 arch-fresh-2');
+  afList = await api('GET', '/v1/sessions?all=true');
+  const stAfterAf2 = JSON.parse(fs.readFileSync(path.join(DATA, 'state.json'), 'utf8'));
+  ok(
+    afList.data.sessions.some((s) => s.session_id === 'arch-fresh-2' && s.status === 'active' && s.archived === false) &&
+    stAfterAf2.sessions['arch-fresh-2'] && stAfterAf2.sessions['arch-fresh-2'].revived === true,
+    'AE1e 复扫后 arch-fresh-2 仍为 active 且 revived=true'
+  );
+
+  // AE2: 刚归档瞬间的 Stop Hook 竞态（Stop 先于 pump 到达）
+  writeDesktopIndex([
+    { id: 'desk-arch-race', title: '【arch-race】竞态测试', agentSessionId: 'arch-race', projectId: 'p1', updatedAt: new Date().toISOString(), archived: false }
+  ]);
+  await api('GET', '/v1/sessions?all=true');
+  await hook('user-prompt', { sessionId: 'arch-race', prompt: '用户：忙', promptId: 'p-ar1', cwd: TMP });
+  r = await send({ from: 'm-send', to: 'arch-race', text: '刚归档前的排队消息', stage: 'ae2' });
+  const arMsgId = r.data.message_id;
+  // 在桌面索引改为 archived=true 后，趁 pump 尚未运行直接发 Stop Hook
+  writeDesktopIndex([
+    { id: 'desk-arch-race', title: '【arch-race】竞态测试', agentSessionId: 'arch-race', projectId: 'p1', updatedAt: new Date().toISOString(), archived: true }
+  ]);
+  const arStop = await hook('stop', { sessionId: 'arch-race', promptId: 'p-ar1', reason: 'end_turn', cwd: TMP });
+  ok(arStop.status === 200 && !arStop.data.decision, 'AE2a 刚归档会话的 Stop Hook 直接放行（无 block decision）');
+  let arMsg = await msgStatus(arMsgId);
+  ok(arMsg && arMsg.status !== 'delivered' && !arMsg.delivered_via, `AE2b 刚归档会话的消息未被 Stop Hook 投递 (status=${arMsg && arMsg.status})`);
+  // 触发 pump 后按既有逻辑标为 failed(target_archived)
+  await api('POST', '/v1/breaker/resume', { target: 'all' });
+  arMsg = await msgStatus(arMsgId);
+  ok(arMsg && arMsg.status === 'failed' && arMsg.last_error === 'target_archived', `AE2c pump 仍按 target_archived 处理失败 (status=${arMsg && arMsg.status} err=${arMsg && arMsg.last_error})`);
+  writeDesktopIndex([]);
+
+  // AE3: 单实例锁 fail-closed 单元测试 + 真实子进程非零退出验证
+  const makeErr = (code, msg) => Object.assign(new Error(msg || code), { code });
+  const lockPathDummy = path.join(TMP, 'dummy.lock');
+  // 3a: 临时文件写失败 (ENOSPC) → fail-closed
+  const resEnospc = lockUtil.acquireLock(lockPathDummy, '{}', {
+    fsMod: { writeFileSync() { throw makeErr('ENOSPC', 'no space'); }, unlinkSync() {} }
+  });
+  ok(resEnospc.ok === false && /ENOSPC/.test(resEnospc.error || ''), 'AE3a writeFileSync ENOSPC 时 fail-closed');
+  // 3b: linkSync 非白名单错误 (EACCES) → 不走 fallback 直接 fail-closed
+  let fallbackCalled = false;
+  const resEacces = lockUtil.acquireLock(lockPathDummy, '{}', {
+    fsMod: {
+      writeFileSync() {},
+      linkSync() { throw makeErr('EACCES', 'permission denied'); },
+      unlinkSync() {},
+      openSync() { fallbackCalled = true; return 1; }
+    }
+  });
+  ok(resEacces.ok === false && !fallbackCalled && /EACCES/.test(resEacces.error || ''), 'AE3b linkSync 非白名单 EACCES 不走 fallback 直接 fail-closed');
+  // 3c: linkSync 白名单错误 (ENOSYS) → 走 fallback 并成功
+  let fbOpened = false;
+  const resEnosys = lockUtil.acquireLock(lockPathDummy, '{"pid":1}', {
+    fsMod: {
+      writeFileSync() {},
+      linkSync() { throw makeErr('ENOSYS', 'not implemented'); },
+      unlinkSync() {},
+      openSync(p, mode) { fbOpened = mode === 'wx'; return 42; },
+      writeSync() {},
+      closeSync() {}
+    }
+  });
+  ok(resEnosys.ok === true && resEnosys.fallback === true && fbOpened, 'AE3c linkSync 白名单 ENOSYS 走 openSync(wx) fallback 成功');
+  // 3d: linkSync 白名单错误 (EXDEV) 且 fallback openSync 抛 EROFS → fail-closed
+  const resExdev = lockUtil.acquireLock(lockPathDummy, '{}', {
+    fsMod: {
+      writeFileSync() {},
+      linkSync() { throw makeErr('EXDEV', 'cross-device'); },
+      unlinkSync() {},
+      openSync() { throw makeErr('EROFS', 'read-only fs'); }
+    }
+  });
+  ok(resExdev.ok === false && /EROFS/.test(resExdev.error || ''), 'AE3d fallback 建不了锁 (EROFS) 时 fail-closed');
+
+  // 3e/3f: 真实子进程——预置非空目录占住 daemon.lock，daemon 启动必须 fail-closed 非零退出
+  const LOCK_FAIL_TMP = path.join(TMP, 'lock-fail-test');
+  const LOCK_FAIL_DATA = path.join(LOCK_FAIL_TMP, 'data');
+  const LOCK_FAIL_DIR = path.join(LOCK_FAIL_DATA, 'daemon.lock');
+  fs.mkdirSync(LOCK_FAIL_DIR, { recursive: true });
+  fs.writeFileSync(path.join(LOCK_FAIL_DIR, 'blocker'), 'x');
+  const LOCK_FAIL_CFG = path.join(LOCK_FAIL_TMP, 'config.lockfail.json');
+  fs.writeFileSync(LOCK_FAIL_CFG, JSON.stringify(Object.assign({}, cfgObj, {
+    port: 19500 + Math.floor(Math.random() * 200),
+    dataDir: LOCK_FAIL_DATA
+  }), null, 2));
+  const lfProc = spawn(NODE_BIN, [path.join(ROOT, 'daemon', 'server.js')], {
+    cwd: ROOT,
+    env: Object.assign({}, process.env, { BRIDGE_CONFIG: LOCK_FAIL_CFG }),
+    stdio: 'ignore',
+    windowsHide: true
+  });
+  const lfExit = await new Promise((resolve) => {
+    const t = setTimeout(() => { try { lfProc.kill(); } catch (e) { /* ignore */ } resolve('timeout'); }, 5000);
+    lfProc.on('exit', (code) => { clearTimeout(t); resolve(code); });
+  });
+  ok(typeof lfExit === 'number' && lfExit !== 0 && !fs.existsSync(path.join(LOCK_FAIL_DATA, 'daemon.json')), `AE3e daemon.lock 被非空目录占住时子进程非零退出且未生成 runtime (exit=${lfExit})`);
+  const lfLog = fs.existsSync(path.join(LOCK_FAIL_DATA, 'daemon.log')) ? fs.readFileSync(path.join(LOCK_FAIL_DATA, 'daemon.log'), 'utf8') : '';
+  ok(/fail-closed|refusing to start/.test(lfLog), `AE3f daemon.log 记录 fail-closed / refusing to start`);
 
   await stopDaemon();
 

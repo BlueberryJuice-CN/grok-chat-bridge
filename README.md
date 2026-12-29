@@ -39,12 +39,13 @@ grok-chat-bridge/
 │   ├── sessions.js     Read-only scanner for ~/.grok/sessions/**/summary.json & desktop sessions_index.json
 │   ├── breaker.js      Dual-layer anti-loop circuit breaker (soft cooldown + hard limit)
 │   ├── codex-hud.js    Read-only Agent HUD window probe + official codex queue --resume sender
+│   ├── lock.js         Single-instance dataDir lock (atomic hardlink + strict fail-closed)
 │   └── store.js        Atomic JSON persistence (state.json / messages.json) + idempotency keys
 ├── mcp/server.js       Unified MCP stdio server exposing 5 bridge_* tools
 ├── grok-plugin/        Grok plugin manifest + .mcp.json & hooks templates
 ├── scripts/            setup / start / stop / status / breaker / install-plugin / rollback
 ├── lib/                config / client / diff helpers
-└── tests/              unit.js (166 offline mock assertions) + acceptance.js + mock-grok.js + mock-hud.js + mock-codex.js
+└── tests/              unit.js (180 offline mock assertions) + acceptance.js + mock-grok.js + mock-hud.js + mock-codex.js
 ```
 
 ---
@@ -160,7 +161,7 @@ node scripts/breaker.js resume all
 ## Testing
 
 ```bash
-# Fully offline mock test suite (166 assertions; does not call real Grok, Codex, or Agent HUD)
+# Fully offline mock test suite (180 assertions; does not call real Grok, Codex, or Agent HUD)
 npm run test:unit
 ```
 
@@ -169,6 +170,12 @@ npm run test:unit
 ---
 
 ## Changelog
+
+### v1.1.5
+- **Fixed archived desktop session revive on brand-new `state.json`**: `ensureSession()` now initializes `archived` (and keeps `status = "standby"`) from `lastScan.byAgent` and refuses to overwrite `status` for already-archived records on implicit `register`/`session-start`. `handleHookUserPrompt()` marks `archived = false, revived = true` whenever either the existing record or desktop index mapping is archived, preventing subsequent scans from re-archiving the session.
+- **Fixed Stop Hook race right after archiving**: `prepareHookStop()` and `pickQueuedFor()` now skip archived sessions (`Stop` returns `{}` immediately), leaving `pump()`'s `target_archived` failure handling unchanged.
+- **Fail-closed single-instance lock (`daemon/lock.js`)**: Extracted the dataDir lock into `daemon/lock.js`. Temp-file write failures, non-allowlisted `linkSync` errors, and fallback failures now fail closed with a logged error and non-zero exit (`4`). Only explicit hard-link-unsupported errors (`ENOSYS`/`ENOTSUP`/`EOPNOTSUPP`/`EXDEV`) fall back to `O_EXCL` (`wx`).
+- **Tests**: Added `[AE]` offline mock suite covering fresh-state archive revive, post-archive Stop Hook race, mock fs lock failure modes, and a real daemon subprocess refusing to start when `daemon.lock` is blocked (**180** passing assertions).
 
 ### v1.1.4
 - **Fixed mid-batch breaker truncation in `bridge_inbox`**: Previously, when a single `bridge_inbox` call drained multiple queued messages and hit `breakerLimit` mid-loop, `markDelivered()` immediately called `pausePairMessages()` and turned the remaining unread messages in that very same batch into `paused_by_limit`. `markDelivered()` now accepts `deferPause: true` so `handleInbox()` delivers the entire queued batch cleanly before enforcing breaker pause on subsequent messages.
@@ -198,14 +205,11 @@ npm run test:unit
 
 Published transparently as-is so anyone forking or delegating fixes to an AI agent knows exactly where the sharp edges are:
 
-1. **Archive / revive edge case on a brand-new `state.json`**: Sending a first `UserPromptSubmit` inside a desktop session that was already archived before ever being imported into `state.json` may not set `revived = true`, so the next disk scan can mark it archived again until an explicit `bridge_claim_alias(..., status="active")` is issued.
-2. **Stop Hook race immediately after archiving**: If a session is archived in Grok Desktop while it already has queued messages and its `Stop` hook fires before `pump()`, `pickQueuedFor` does not filter `s.archived` before returning a block response.
-3. **Same desktop window rotating `agentSessionId`**: When Grok Desktop creates a new internal `agentSessionId` under the same `desktop_session_id`, previously bound `【...】` aliases remain attached to the older `agentSessionId` record rather than migrating automatically (`--session-send` still reaches the desktop window via `desktop_session_id`, while the `Stop` Hook fast-path targets the new `agentSessionId`).
-4. **Single-instance lock fallback**: On rare filesystems where hard links fail with unexpected non-allowlisted errors, `acquireLock` currently fails open with a warning instead of failing closed.
-5. **Startup recovery for persisted `claim_pid`**: By design (to avoid Windows PID-reuse killing unrelated applications), startup never signals persisted `claim_pid`s; lingering claims wait until `claim_expires_at` expires.
-6. **Antigravity native desktop sessions**: By design (to avoid touching private Language Server APIs), the daemon never pushes unsolicited turns into native Antigravity Desktop windows. Use `bridge_wait_reply` / `bridge_inbox`, or run sessions via `agy acp` / Agent HUD.
-7. **Codex auto-delivery scope**: Only delivers automatically to Codex conversations that are **already open in Codex Desktop**, reported `reachable: true` (not requiring Agent HUD to open the conversation), and currently `idle`. Closed threads are never auto-opened; busy threads (`running` / `waitingForApproval`) wait until idle.
-8. **Interactive Grok CLI lost `Stop` event**: If an interactive `grok` CLI session (not daemon-spawned) loses a `Stop` hook event, the daemon conservatively refuses to spawn a second concurrent `grok -p -r` process; queued messages wait for the next Hook event or human prompt.
+1. **Same desktop window rotating `agentSessionId`**: When Grok Desktop creates a new internal `agentSessionId` under the same `desktop_session_id`, previously bound `【...】` aliases remain attached to the older `agentSessionId` record rather than migrating automatically (`--session-send` still reaches the desktop window via `desktop_session_id`, while the `Stop` Hook fast-path targets the new `agentSessionId`).
+2. **Startup recovery for persisted `claim_pid`**: By design (to avoid Windows PID-reuse killing unrelated applications), startup never signals persisted `claim_pid`s; lingering claims wait until `claim_expires_at` expires.
+3. **Antigravity native desktop sessions**: By design (to avoid touching private Language Server APIs), the daemon never pushes unsolicited turns into native Antigravity Desktop windows. Use `bridge_wait_reply` / `bridge_inbox`, or run sessions via `agy acp` / Agent HUD.
+4. **Codex auto-delivery scope**: Only delivers automatically to Codex conversations that are **already open in Codex Desktop**, reported `reachable: true` (not requiring Agent HUD to open the conversation), and currently `idle`. Closed threads are never auto-opened; busy threads (`running` / `waitingForApproval`) wait until idle.
+5. **Interactive Grok CLI lost `Stop` event**: If an interactive `grok` CLI session (not daemon-spawned) loses a `Stop` hook event, the daemon conservatively refuses to spawn a second concurrent `grok -p -r` process; queued messages wait for the next Hook event or human prompt.
 
 ---
 

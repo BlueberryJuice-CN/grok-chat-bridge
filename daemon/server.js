@@ -21,6 +21,7 @@ const { loadStore } = require('./store');
 const sessions = require('./sessions');
 const breaker = require('./breaker');
 const codexHud = require('./codex-hud');
+const lockUtil = require('./lock');
 
 const VERSION = '1.1.0';
 const STARTED = new Date().toISOString();
@@ -238,6 +239,7 @@ function ensureSession(id, fields = {}) {
   let s = state.sessions[id];
   const now = nowIso();
   const mapped = lastScan.byAgent.get(id);
+  const mappedArchived = !!(mapped && mapped.archived);
   if (!s) {
     const desktopId = fields.desktop_session_id || (mapped ? mapped.desktop_id : null);
     let client = fields.client ? normClient(id, fields.client) : 'other';
@@ -246,11 +248,11 @@ function ensureSession(id, fields = {}) {
       client,
       title: fields.title || '',
       cwd: fields.cwd || '',
-      status: fields.status || 'active',
+      status: mappedArchived ? 'standby' : (fields.status || 'active'),
       stage: fields.stage || null,
       source: fields.source || 'manual',
       desktop_session_id: desktopId,
-      archived: false,
+      archived: mappedArchived,
       hud_session_id: fields.hud_session_id || null,
       last_active_at: now,
       created_at: now
@@ -264,7 +266,7 @@ function ensureSession(id, fields = {}) {
     if (fields.desktop_session_id && !s.desktop_session_id) s.desktop_session_id = fields.desktop_session_id;
     if (!s.desktop_session_id && mapped && mapped.desktop_id) s.desktop_session_id = mapped.desktop_id;
     if (fields.hud_session_id) s.hud_session_id = fields.hud_session_id;
-    if (fields.status) s.status = fields.status;
+    if (fields.status && !s.archived) s.status = fields.status;
     s.last_active_at = now;
   }
   // D7：有 desktop_session_id 就保证 client 升级为 grok-desktop
@@ -644,8 +646,10 @@ function markPausedMessage(msg, reason) {
   }
 }
 
-/** 从会话的 queued 消息里取最早一条（熔断中的 pair 跳过并标记暂停）。 */
+/** 从会话的 queued 消息里取最早一条（熔断中的 pair 跳过并标记暂停；已归档会话直接返回 null）。 */
 function pickQueuedFor(sessionId) {
+  const target = store.findSession(sessionId);
+  if (target && target.archived) return null;
   for (const m of messages) {
     if (m.status !== 'queued') continue;
     if (m.to !== sessionId) continue;
@@ -1671,10 +1675,11 @@ function handleHookUserPrompt(body) {
   doImport();
   const sid = String(body.sessionId || body.session_id || '').trim();
   if (!sid) return {};
+  const mapped = lastScan.byAgent.get(sid);
   const s = ensureSession(sid, { client: 'grok', cwd: body.cwd || '', status: 'active', source: 'hook' });
-  if (s.status === 'standby') s.status = 'active';
   s.last_hook_at = nowIso();
-  if (s.archived) { s.archived = false; s.revived = true; } // 用户在该会话里说话 → 显式取回
+  if (s.archived || (mapped && mapped.archived)) { s.archived = false; s.revived = true; } // 用户在该会话里说话 → 显式取回
+  if (s.status === 'standby') s.status = 'active';
   const promptId = String(body.promptId || body.prompt_id || `turn-${Date.now()}`);
   clearTimer('cooldown:' + sid);
   clearTimer('recheck:' + sid);
@@ -1749,6 +1754,12 @@ function prepareHookStop(body) {
   s.last_active_at = nowIso();
   const promptId = String(body.promptId || body.prompt_id || (s.turn && s.turn.prompt_id) || `turn-${Date.now()}`);
   if (!s.turn || s.turn.prompt_id !== promptId) s.turn = { prompt_id: promptId, blocks: 0 };
+
+  if (s.archived) {
+    store.saveState();
+    log(`hook stop ${sid} pass-through (archived)`);
+    return { status: 200, body: {} };
+  }
 
   // 高危 #2：本会话有消息已交给桌面 app 外部队列等确认 → 当前 turn 的 Stop 正常放行，不插队投递后续消息，
   // 让当前 turn 结束，app 才会按 FIFO 处理排队中的卡片（UserPromptSubmit 回调再确认 delivered）。
@@ -2010,66 +2021,13 @@ function removeRuntime() {
   } catch (e) { /* ignore */ }
 }
 
-function parseLockHolder() {
-  try {
-    const h = JSON.parse(fs.readFileSync(LOCK_PATH, 'utf8'));
-    return h && typeof h === 'object' ? h : null;
-  } catch (e) { return null; }
-}
-
-/** 不支持硬链接的平台退化路径（极小窗口：wx 创建后立刻写入完整 JSON）。 */
-function acquireLockFallback(payload) {
-  for (let attempt = 0; attempt < 4; attempt++) {
-    try {
-      const fd = fs.openSync(LOCK_PATH, 'wx');
-      try { fs.writeSync(fd, payload); } finally { fs.closeSync(fd); }
-      return { ok: true };
-    } catch (e) {
-      if (e.code !== 'EEXIST') return { ok: true, warn: e.message };
-      const holder = parseLockHolder();
-      if (holder && holder.pid && holder.pid !== process.pid && pidAlive(holder.pid)) return { ok: false, holder };
-      try { fs.unlinkSync(LOCK_PATH); } catch (e2) { /* ignore */ }
-    }
-  }
-  return { ok: false, holder: null };
-}
-
 function acquireLock() {
   const payload = JSON.stringify({ pid: process.pid, startedAt: STARTED, port: cfg.port, dataDir: cfg.dataDir });
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const tmp = `${LOCK_PATH}.tmp.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
-    try { fs.writeFileSync(tmp, payload, { mode: 0o600 }); } catch (e) { return { ok: true, warn: e.message }; }
-    try {
-      // 先把完整 JSON 写进临时文件，再原子 link 到锁路径：任何进程读到的锁文件都是完整的（消除 open->write 竞态 N2）
-      fs.linkSync(tmp, LOCK_PATH);
-      try { fs.unlinkSync(tmp); } catch (e) { /* ignore */ }
-      return { ok: true };
-    } catch (e) {
-      try { fs.unlinkSync(tmp); } catch (e2) { /* ignore */ }
-      if (e.code === 'EPERM' || e.code === 'ENOSYS' || e.code === 'EXDEV' || e.code === 'EACCES' || e.code === 'EINVAL') {
-        return acquireLockFallback(payload);
-      }
-      if (e.code !== 'EEXIST') return { ok: true, warn: e.message };
-      const holder = parseLockHolder();
-      if (holder && holder.pid && holder.pid !== process.pid && pidAlive(holder.pid)) {
-        return { ok: false, holder };
-      }
-      // stale 锁：rename 到唯一名再删，避免删到别人刚建的新锁
-      const staleName = `${LOCK_PATH}.stale.${process.pid}.${Date.now()}.${crypto.randomBytes(3).toString('hex')}`;
-      try {
-        fs.renameSync(LOCK_PATH, staleName);
-        try { fs.unlinkSync(staleName); } catch (e3) { /* ignore */ }
-      } catch (e3) { /* 已被别的进程清理，重试 */ }
-    }
-  }
-  return { ok: false, holder: null };
+  return lockUtil.acquireLock(LOCK_PATH, payload, { pidAlive });
 }
 
 function releaseLock() {
-  try {
-    const holder = JSON.parse(fs.readFileSync(LOCK_PATH, 'utf8'));
-    if (holder && holder.pid === process.pid) fs.unlinkSync(LOCK_PATH);
-  } catch (e) { /* ignore */ }
+  lockUtil.releaseLock(LOCK_PATH, process.pid);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2147,6 +2105,10 @@ server.on('error', (e) => {
 (function start() {
   const lock = acquireLock();
   if (!lock.ok) {
+    if (lock.error) {
+      log(`lock unavailable (fail-closed): ${lock.error}; refusing to start`);
+      process.exit(4);
+    }
     log(`another daemon already owns dataDir (pid=${lock.holder ? lock.holder.pid : '?'}); refusing to start`);
     process.exit(3);
   }

@@ -39,12 +39,13 @@ grok-chat-bridge/
 │   ├── sessions.js     只读扫描 ~/.grok/sessions/**/summary.json 与桌面 sessions_index.json
 │   ├── breaker.js      双层防死循环熔断器（软冷却自动续发 + 累计硬刹车）
 │   ├── codex-hud.js    Agent HUD 只读查窗 + 官方 codex queue --resume 投递
+│   ├── lock.js         dataDir 单实例锁（原子硬链接 + 严格 fail-closed）
 │   └── store.js        state.json / messages.json 原子落盘 + 幂等键
 ├── mcp/server.js       统一 MCP stdio server（5 个 bridge_* 工具）
 ├── grok-plugin/        Grok 插件清单 + .mcp.json / hooks 模板
 ├── scripts/            setup / start / stop / status / breaker / install-plugin / rollback
 ├── lib/                config / client / diff 工具
-└── tests/              unit.js（166 项全离线 mock 断言）+ acceptance.js + mock-grok.js + mock-hud.js + mock-codex.js
+└── tests/              unit.js（180 项全离线 mock 断言）+ acceptance.js + mock-grok.js + mock-hud.js + mock-codex.js
 ```
 
 ---
@@ -160,7 +161,7 @@ node scripts/breaker.js resume all
 ## 测试
 
 ```bash
-# 全离线 mock 单元/集成测试（166 项断言，不调用真实 Grok / Codex / Agent HUD）
+# 全离线 mock 单元/集成测试（180 项断言，不调用真实 Grok / Codex / Agent HUD）
 npm run test:unit
 ```
 
@@ -169,6 +170,12 @@ npm run test:unit
 ---
 
 ## 更新记录
+
+### v1.1.5
+- **修复全新 `state.json` 下归档桌面会话首次 `UserPromptSubmit` 未置 `revived`**：`ensureSession()` 新建记录时改用 `lastScan.byAgent` 的 `archived` 初始化并保持 `status="standby"`，且隐式 `register`/`session-start` 不再覆写已归档会话状态；`handleHookUserPrompt()` 只要现有记录或桌面索引映射为 `archived` 即置 `archived=false, revived=true`，后续扫盘不再反复归档。
+- **修复刚归档瞬间的 Stop Hook 竞态**：`prepareHookStop()` 与 `pickQueuedFor()` 遇到 `s.archived` 直接放行（返回 `{}` / `null`），`pump()` 原有的 `target_archived` 失败逻辑不变。
+- **单实例锁改为严格 fail-closed（`daemon/lock.js`）**：抽出独立锁模块，临时文件写失败、非白名单 `linkSync` 错误、以及 fallback 建锁失败均记录日志并非零退出（`4`）；仅明确“不支持硬链接”的错误码（`ENOSYS`/`ENOTSUP`/`EOPNOTSUPP`/`EXDEV`）退化到 `O_EXCL`（`wx`）。
+- **测试**：新增 `[AE]` 离线单测覆盖上述 3 条及真实子进程锁失败非零退出（共 **180 项**离线断言通过）。
 
 ### v1.1.4
 - **修复 `bridge_inbox` 批量收信撞熔断上限时中途截断同一批消息**：此前一次 `bridge_inbox` 拉取多条积压信并在循环中途撞满 `breakerLimit` 时，`markDelivered()` 会立刻调用 `pausePairMessages()`，把同一批还没遍历完的最新信当场改成 `paused_by_limit`。现已为 `markDelivered()` 增加 `deferPause: true`，由 `handleInbox()` 整批取完后再对后续消息生效熔断。
@@ -198,14 +205,11 @@ npm run test:unit
 
 按现状坦诚列出，方便 Fork 或交给 AI 接手修复：
 
-1. **全新 `state.json` 下归档会话首次唤醒的边缘情况**：如果一个桌面会话在从未导入 `state.json` 时就已归档，首次 `UserPromptSubmit` 可能不会置 `revived = true`，导致下一次扫盘再次标为归档；显式调用 `bridge_claim_alias(..., status="active")` 可永久解除。
-2. **刚归档瞬间的 Stop Hook 竞态**：若会话已有 `queued` 消息且刚在桌面端归档，但 `Stop` Hook 先于 `pump()` 到达，`pickQueuedFor` 尚未过滤 `s.archived`，可能返回一次 block。
-3. **同一桌面窗口轮换 `agentSessionId`**：当 Grok 桌面端在同一个 `desktop_session_id` 下切出新的内部 `agentSessionId` 时，旧的 `【...】` 别名仍留在旧记录上不会自动迁移（`--session-send` 仍能靠 `desktop_session_id` 送到窗口，但 `Stop` Hook 快速认领只认新 `agentSessionId`）。
-4. **单实例锁非预期错误退化**：在极少数文件系统上，如果硬链接因非白名单错误失败，`acquireLock` 目前会打印警告后 fail-open，而不是 fail-closed。
-5. **重启恢复不向旧 `claim_pid` 发信号**：为避免 Windows PID 复用误杀无关程序，总机启动时按设计不会 SIGTERM 历史 `claim_pid`，遗留 `claimed` 会等 `claim_expires_at` 租约自然过期回收。
-6. **Antigravity 桌面原生会话不主动推流**：按设计（严禁触碰私有 Language Server API），总机不会向原生 Antigravity 桌面窗口主动注入新回合；请使用 `bridge_wait_reply` / `bridge_inbox`，或通过 `agy acp` / Agent HUD 运行会话。
-7. **Codex 自动投递范围**：仅自动投递给 **已在 Codex 桌面端打开**、Agent HUD 标记 `reachable: true`（非“会在桌面版里打开”的未开对话）且当前处于 `idle` 空闲态的窗口。未开对话绝不自动打开，忙时（`running` / `waitingForApproval`）等待空闲后投递。
-8. **交互式 Grok CLI 丢 Stop 事件**：非总机拉起的交互式 `grok` CLI 会话如果丢失一次 `Stop` Hook，总机保守拒绝另开第二个并发 `grok -p -r` 进程，队列消息会等待下一次 Hook 或人工输入。
+1. **同一桌面窗口轮换 `agentSessionId`**：当 Grok 桌面端在同一个 `desktop_session_id` 下切出新的内部 `agentSessionId` 时，旧的 `【...】` 别名仍留在旧记录上不会自动迁移（`--session-send` 仍能靠 `desktop_session_id` 送到窗口，但 `Stop` Hook 快速认领只认新 `agentSessionId`）。
+2. **重启恢复不向旧 `claim_pid` 发信号**：为避免 Windows PID 复用误杀无关程序，总机启动时按设计不会 SIGTERM 历史 `claim_pid`，遗留 `claimed` 会等 `claim_expires_at` 租约自然过期回收。
+3. **Antigravity 桌面原生会话不主动推流**：按设计（严禁触碰私有 Language Server API），总机不会向原生 Antigravity 桌面窗口主动注入新回合；请使用 `bridge_wait_reply` / `bridge_inbox`，或通过 `agy acp` / Agent HUD 运行会话。
+4. **Codex 自动投递范围**：仅自动投递给 **已在 Codex 桌面端打开**、Agent HUD 标记 `reachable: true`（非“会在桌面版里打开”的未开对话）且当前处于 `idle` 空闲态的窗口。未开对话绝不自动打开，忙时（`running` / `waitingForApproval`）等待空闲后投递。
+5. **交互式 Grok CLI 丢 Stop 事件**：非总机拉起的交互式 `grok` CLI 会话如果丢失一次 `Stop` Hook，总机保守拒绝另开第二个并发 `grok -p -r` 进程，队列消息会等待下一次 Hook 或人工输入。
 
 ---
 
