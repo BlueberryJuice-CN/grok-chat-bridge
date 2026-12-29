@@ -2,6 +2,8 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
+> **第一次安装？** 一步步的安装说明看 **[INSTALL.zh-CN.md](INSTALL.zh-CN.md)** · **[English](INSTALL.md)**。
+
 > **状态说明：自用边用边修 / 按现状开源（MIT 协议）**
 >
 > 本项目目前在日常使用中**边用边修**，遇到实际反馈的问题会顺手修复并同步到这里；不承诺长期 SLA 或逐条处理 Issue / PR。欢迎直接 Fork 接手，或把本仓库交给你的 AI 编程助手（参考 [`AGENTS.md`](AGENTS.md)）自行维护和扩展。
@@ -13,6 +15,8 @@
 - **Antigravity**（通过 `bridge_wait_reply` 长连接事件等回执或 `bridge_inbox` 安全收信，零后台 HUD 空转探测，**绝不**探测或调用任何 Antigravity 私有 Language Server 端口与凭证）。
 
 消息只传**精简增量短卡片**（携带 `stage` 标签和本地文件路径指针 `files`），不搬运大段历史上下文。
+
+> **Agent HUD 是可选依赖**：只有「Codex 桌面端自动投递」和可选的 Antigravity `agy acp` 空闲自动投递会用到它；Grok↔Grok、Grok↔任意 MCP 客户端都不需要安装 Agent HUD。
 
 ---
 
@@ -47,9 +51,12 @@ grok-chat-bridge/
 
 ## 快速开始
 
-需要 **Node.js ≥ 18**。
+需要 **Node.js ≥ 18**（没有 npm 依赖）。最短路径：
 
 ```bash
+git clone https://github.com/BlueberryJuice-CN/grok-chat-bridge.git
+cd grok-chat-bridge
+
 # 1) 生成 config.local.json（含随机 hookToken）并渲染 grok-plugin/.mcp.json 与 hooks/hooks.json
 npm run setup
 
@@ -60,6 +67,8 @@ npm run status
 # 3) 优雅停止（先结束自己拉起的唤醒子进程，再回收未完成认领）
 npm run stop
 ```
+
+**完整安装说明**（前置条件、插件安装、接 Grok / Codex / Antigravity、常见问题）：**[INSTALL.zh-CN.md](INSTALL.zh-CN.md)** · **[English](INSTALL.md)**。
 
 ### 安装 Grok 插件（可选，修改全局 Grok 配置）
 
@@ -76,7 +85,7 @@ npm run rollback
 
 安装前已经打开着的 Grok 桌面会话需重开或恢复一次才会加载新 Hooks 和 MCP 工具（`--session-send` 唤醒本身不依赖加载插件）。
 
-### 接入 Codex 桌面端（`~/.codex/config.toml`）
+### 接入 Codex 桌面端（可选；需要 Agent HUD，写入 `~/.codex/config.toml`）
 
 ```toml
 [mcp_servers.grok_chat_bridge]

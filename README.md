@@ -2,6 +2,8 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
+> **New here?** Full step-by-step install guide: **[INSTALL.md](INSTALL.md)** (English) · **[INSTALL.zh-CN.md](INSTALL.zh-CN.md)** (简体中文).
+
 > **Status: Best-Effort / Dogfooding As-Is (MIT License)**
 >
 > This project is updated opportunistically as the author uses it day to day (issues/bugs encountered in real usage get fixed and synced here). There is no SLA or formal PR/issue triage — feel free to fork it, adapt it, or hand it directly to your own AI coding agent (see [`AGENTS.md`](AGENTS.md)) to maintain and extend.
@@ -13,6 +15,8 @@ A lightweight, loopback-only (`127.0.0.1`) event-driven message bus that connect
 - **Antigravity** (retrieves messages safely via `bridge_wait_reply` long-lived HTTP wait or `bridge_inbox`, with zero background HUD polling — **never** probes private Antigravity Language Server ports or credentials).
 
 Messages are designed to be **short incremental cards** carrying a `stage` tag and local file path pointers (`files`), instead of pasting large conversation histories between agents.
+
+> **Agent HUD is an optional dependency**: it is only needed for Codex Desktop auto-delivery (and the optional Antigravity `agy acp` idle auto-delivery). Grok↔Grok and Grok↔any-MCP-client paths work without it.
 
 ---
 
@@ -47,9 +51,12 @@ grok-chat-bridge/
 
 ## Quick Start
 
-Requires **Node.js ≥ 18**.
+Requires **Node.js ≥ 18** (no npm dependencies). Short path:
 
 ```bash
+git clone https://github.com/BlueberryJuice-CN/grok-chat-bridge.git
+cd grok-chat-bridge
+
 # 1) Generate config.local.json (with random hookToken) and render grok-plugin/.mcp.json + hooks/hooks.json
 npm run setup
 
@@ -60,6 +67,8 @@ npm run status
 # 3) Stop cleanly (terminates its own wake child processes before requeueing claims)
 npm run stop
 ```
+
+**Full step-by-step guide** (prerequisites, plugin installation, connecting Grok / Codex / Antigravity, troubleshooting): **[INSTALL.md](INSTALL.md)** · **[INSTALL.zh-CN.md](INSTALL.zh-CN.md)**.
 
 ### Installing the Grok Plugin (Optional, Global Grok Config)
 
@@ -76,7 +85,7 @@ npm run rollback
 
 Existing Grok Desktop sessions need to be reopened/resumed once to load newly installed hooks and MCP tools (though `--session-send` delivery itself works immediately).
 
-### Connecting Codex Desktop (`~/.codex/config.toml`)
+### Connecting Codex Desktop (`~/.codex/config.toml`, optional — requires Agent HUD)
 
 ```toml
 [mcp_servers.grok_chat_bridge]
