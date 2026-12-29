@@ -756,6 +756,39 @@ async function main() {
   ok(r.data.delivery_status === 'failed' && r.data.replied === false && r.data.timed_out === false, '#8 wait_reply 遇到已 failed 的 reply 立即返回 failed');
   ok(Date.now() - t8 < 800, '#8 没有等满超时');
 
+  /* ============ AD. 批量 bridge_inbox 跨熔断上限不中途截断同一批消息 ============ */
+  console.log('\n[AD] 批量 bridge_inbox 跨熔断上限不中途截断同一批消息');
+  await register('batch-from', 'other');
+  await register('batch-to', 'other');
+  await api('POST', '/v1/breaker/resume', { target: 'all' });
+  for (let i = 1; i <= 6; i++) {
+    await send({ from: 'batch-from', to: 'batch-to', text: `batch pre ${i}`, stage: 'ad' });
+    await api('GET', '/v1/inbox?session_id=batch-to&unread_only=true');
+  }
+  const batchIds = [];
+  for (let i = 7; i <= 10; i++) {
+    const br = await send({ from: 'batch-from', to: 'batch-to', text: `batch msg ${i}`, stage: 'ad' });
+    assert.strictEqual(br.data.paused_by_limit, false, `AD batch msg ${i} 入队不应提前暂停`);
+    batchIds.push(br.data.message_id);
+  }
+  const batchInbox = await api('GET', '/v1/inbox?session_id=batch-to&unread_only=true');
+  ok(
+    batchInbox.data.unread_count === 4 && batchInbox.data.messages.length === 4,
+    `AD1 一次 bridge_inbox 收齐全部 4 条（含跨熔断线消息，unread=${batchInbox.data.unread_count} got=${batchInbox.data.messages.length}）`
+  );
+  const batchStates = [];
+  for (const id of batchIds) batchStates.push(await msgStatus(id));
+  ok(
+    batchStates.every((m) => m.status === 'delivered' && m.delivered_via === 'mcp-inbox'),
+    'AD2 同一批 4 条全部 delivered(mcp-inbox)，未被中途截断成 paused_by_limit'
+  );
+  dbg = await debugState();
+  const pairBatch = dbg.pairs.find((p) => p.sessions.includes('batch-from') && p.sessions.includes('batch-to'));
+  ok(pairBatch && pairBatch.paused === true && pairBatch.paused_by_limit === true, 'AD3 整批收完后会话对正确置为 paused');
+  const b11 = await send({ from: 'batch-from', to: 'batch-to', text: 'batch msg 11', stage: 'ad' });
+  ok(b11.data.paused_by_limit === true && b11.data.message.status === 'paused_by_limit', 'AD4 后续新发的第 11 条仍被熔断拦截');
+  await api('POST', '/v1/breaker/resume', { target: 'all' });
+
   await stopDaemon();
 
   /* ============ Z. 双层熔断：软冷却自动续发 + 累计硬刹车 ============ */

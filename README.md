@@ -40,7 +40,7 @@ grok-chat-bridge/
 ├── grok-plugin/        Grok plugin manifest + .mcp.json & hooks templates
 ├── scripts/            setup / start / stop / status / breaker / install-plugin / rollback
 ├── lib/                config / client / diff helpers
-└── tests/              unit.js (162 offline mock assertions) + acceptance.js + mock-grok.js + mock-hud.js + mock-codex.js
+└── tests/              unit.js (166 offline mock assertions) + acceptance.js + mock-grok.js + mock-hud.js + mock-codex.js
 ```
 
 ---
@@ -151,7 +151,7 @@ node scripts/breaker.js resume all
 ## Testing
 
 ```bash
-# Fully offline mock test suite (162 assertions; does not call real Grok, Codex, or Agent HUD)
+# Fully offline mock test suite (166 assertions; does not call real Grok, Codex, or Agent HUD)
 npm run test:unit
 ```
 
@@ -160,6 +160,10 @@ npm run test:unit
 ---
 
 ## Changelog
+
+### v1.1.4
+- **Fixed mid-batch breaker truncation in `bridge_inbox`**: Previously, when a single `bridge_inbox` call drained multiple queued messages and hit `breakerLimit` mid-loop, `markDelivered()` immediately called `pausePairMessages()` and turned the remaining unread messages in that very same batch into `paused_by_limit`. `markDelivered()` now accepts `deferPause: true` so `handleInbox()` delivers the entire queued batch cleanly before enforcing breaker pause on subsequent messages.
+- **Tests**: Added `[AD]` offline mock suite verifying that draining queued messages across the breaker limit delivers all messages in the batch while still pausing the pair afterwards (**166** passing assertions).
 
 ### v1.1.3
 - **Auto-fallback & runtime hot-reload for updated binaries (`codex.exe` hash rotation)**: On Windows, Codex Desktop updates rotate the `OpenAI\Codex\bin\<hash>\codex.exe` folder and remove the old one. `lib/config.js` now validates configured paths and env vars with `isFile()` and falls back to auto-detection when stale; `daemon/codex-hud.js` hot-reloads `codexBin` immediately (and `agentHudBin` with a 60s throttle) when a cached path disappears at runtime.

@@ -40,7 +40,7 @@ grok-chat-bridge/
 ├── grok-plugin/        Grok 插件清单 + .mcp.json / hooks 模板
 ├── scripts/            setup / start / stop / status / breaker / install-plugin / rollback
 ├── lib/                config / client / diff 工具
-└── tests/              unit.js（162 项全离线 mock 断言）+ acceptance.js + mock-grok.js + mock-hud.js + mock-codex.js
+└── tests/              unit.js（166 项全离线 mock 断言）+ acceptance.js + mock-grok.js + mock-hud.js + mock-codex.js
 ```
 
 ---
@@ -151,7 +151,7 @@ node scripts/breaker.js resume all
 ## 测试
 
 ```bash
-# 全离线 mock 单元/集成测试（162 项断言，不调用真实 Grok / Codex / Agent HUD）
+# 全离线 mock 单元/集成测试（166 项断言，不调用真实 Grok / Codex / Agent HUD）
 npm run test:unit
 ```
 
@@ -160,6 +160,10 @@ npm run test:unit
 ---
 
 ## 更新记录
+
+### v1.1.4
+- **修复 `bridge_inbox` 批量收信撞熔断上限时中途截断同一批消息**：此前一次 `bridge_inbox` 拉取多条积压信并在循环中途撞满 `breakerLimit` 时，`markDelivered()` 会立刻调用 `pausePairMessages()`，把同一批还没遍历完的最新信当场改成 `paused_by_limit`。现已为 `markDelivered()` 增加 `deferPause: true`，由 `handleInbox()` 整批取完后再对后续消息生效熔断。
+- **测试**：新增 `[AD]` 测试段，校验一次收信跨过熔断线时整批全部送达且随后正确进入熔断状态（共 **166 项**全离线 mock 断言通过）。
 
 ### v1.1.3
 - **Codex 更新换哈希目录后自动回退与运行时热切换**：Codex 桌面端每次更新重启会更换 `OpenAI\Codex\bin\<hash>\codex.exe` 目录并删除旧目录。现已在 `lib/config.js` 对配置路径和环境变量增加 `isFile()` 校验与失效自动重探，并在 `daemon/codex-hud.js` 支持运行期间路径失效时热切换到新版 `codex.exe`（`agentHudBin` 带 60 秒节流重探）。

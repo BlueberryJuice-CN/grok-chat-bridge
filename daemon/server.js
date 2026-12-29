@@ -548,7 +548,7 @@ function markDelivered(msg, via, opts = {}) {
   store.saveState();
   log(`delivered ${msg.id} ${msg.from}->${msg.to} via=${via}${wasQueuedInApp ? ' (confirmed queued_in_app)' : ''} pair_rounds=${br.pair.auto_rounds} total=${br.pair.total_auto_rounds} paused=${br.paused} hard=${br.hard_paused}`);
   if (br.paused) {
-    pausePairMessages(msg.from, msg.to);
+    if (!opts.deferPause) pausePairMessages(msg.from, msg.to);
     if (!br.hard_paused && br.cooldown_until) scheduleBreakerCooldown(br.pair);
   }
   if (msg.reply_to && waiters.has(msg.reply_to)) resolveWaitersForReply(msg);
@@ -1573,6 +1573,7 @@ function handleInbox(query) {
   // #7：消费前统计未读，避免本次取走的消息把 unread_count 归零
   const unreadBefore = mine.filter((m) => (m.status === 'delivered' && !m.read_at) || (!isGrok && m.status === 'queued')).length;
   const out = [];
+  const pairsToPause = new Map();
   let changed = false;
   for (const m of mine) {
     if (m.status === 'paused_by_limit' || m.status === 'failed') {
@@ -1581,7 +1582,11 @@ function handleInbox(query) {
     }
     if (!isGrok && m.status === 'queued') {
       const token = claimMessage(m, 'mcp-inbox', cfg.claimLeaseMs);
-      if (token) { markDelivered(m, 'mcp-inbox', { token, read: true }); changed = true; }
+      if (token) {
+        const br = markDelivered(m, 'mcp-inbox', { token, read: true, deferPause: true });
+        if (br && br.paused) pairsToPause.set(breaker.pairKey(m.from, m.to), [m.from, m.to]);
+        changed = true;
+      }
       out.push(msgPublic(m));
       continue;
     }
@@ -1592,6 +1597,9 @@ function handleInbox(query) {
       continue;
     }
     // queued/claimed 的 Grok 消息还没投递，不进收件箱正文，放进 pending 计数
+  }
+  for (const [a, b] of pairsToPause.values()) {
+    pausePairMessages(a, b);
   }
   if (changed) { store.saveMessages(); store.saveState(); }
   const pausedPairs = [];
