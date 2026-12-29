@@ -40,7 +40,7 @@ grok-chat-bridge/
 ├── grok-plugin/        Grok plugin manifest + .mcp.json & hooks templates
 ├── scripts/            setup / start / stop / status / breaker / install-plugin / rollback
 ├── lib/                config / client / diff helpers
-└── tests/              unit.js (157 offline mock assertions) + acceptance.js + mock-grok.js + mock-hud.js + mock-codex.js
+└── tests/              unit.js (162 offline mock assertions) + acceptance.js + mock-grok.js + mock-hud.js + mock-codex.js
 ```
 
 ---
@@ -151,7 +151,7 @@ node scripts/breaker.js resume all
 ## Testing
 
 ```bash
-# Fully offline mock test suite (157 assertions; does not call real Grok, Codex, or Agent HUD)
+# Fully offline mock test suite (162 assertions; does not call real Grok, Codex, or Agent HUD)
 npm run test:unit
 ```
 
@@ -160,6 +160,11 @@ npm run test:unit
 ---
 
 ## Changelog
+
+### v1.1.3
+- **Auto-fallback & runtime hot-reload for updated binaries (`codex.exe` hash rotation)**: On Windows, Codex Desktop updates rotate the `OpenAI\Codex\bin\<hash>\codex.exe` folder and remove the old one. `lib/config.js` now validates configured paths and env vars with `isFile()` and falls back to auto-detection when stale; `daemon/codex-hud.js` hot-reloads `codexBin` immediately (and `agentHudBin` with a 60s throttle) when a cached path disappears at runtime.
+- **No more silent skipping on missing binaries**: When `agentHudBin` or `codexBin` is unavailable, `pump()` logs a 60s-throttled `missing ...` warning and schedules a retry instead of failing silently.
+- **Tests**: Added `[AC]` offline mock suite covering stale-path fallback, live hash-folder hot-reload, `disableGrokDetection` isolation, and missing-binary warning logs (**162** passing assertions).
 
 ### v1.1.2
 - **Fixed Codex delivery (`codex queue --resume`)**: Replaced anonymous Agent HUD `send_message` calls (which Agent HUD rejects from background daemons with *"Agent HUD cannot identify which session is calling"*) with the official OpenAI Codex CLI `codex queue --thread <UUID> --message <card> --resume` command, keeping Agent HUD strictly read-only to confirm the window is already open and `idle`.

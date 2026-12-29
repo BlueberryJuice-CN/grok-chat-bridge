@@ -11,14 +11,25 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
-const { grokChildEnv } = require('../lib/config');
+const { grokChildEnv, detectCodexBin, detectAgentHudBin, isFile } = require('../lib/config');
 
 function resolveHudCommand(cfg) {
   if (cfg && Array.isArray(cfg.agentHudRunner) && cfg.agentHudRunner.length) {
     return { exe: cfg.agentHudRunner[0], args: cfg.agentHudRunner.slice(1) };
   }
-  if (cfg && cfg.agentHudBin && fs.existsSync(cfg.agentHudBin)) {
+  if (cfg && cfg.agentHudBin && isFile(cfg.agentHudBin)) {
     return { exe: cfg.agentHudBin, args: ['--mcp'] };
+  }
+  if (cfg && cfg.disableGrokDetection !== true) {
+    const now = Date.now();
+    if (!cfg._lastHudRedetectAt || now - cfg._lastHudRedetectAt >= 60000) {
+      cfg._lastHudRedetectAt = now;
+      const detected = detectAgentHudBin();
+      if (detected && isFile(detected)) {
+        cfg.agentHudBin = detected;
+        return { exe: detected, args: ['--mcp'] };
+      }
+    }
   }
   return null;
 }
@@ -294,10 +305,18 @@ function resolveCodexCommand(cfg, threadId, text, cwd) {
       args: cfg.codexRunner.slice(1).concat(['queue', '--thread', String(threadId), '--message', String(text), '--resume'])
     };
   }
-  if (cfg && cfg.codexBin && fs.existsSync(cfg.codexBin)) {
+  let codexBin = cfg && cfg.codexBin ? cfg.codexBin : '';
+  if ((!codexBin || !isFile(codexBin)) && cfg && cfg.disableGrokDetection !== true) {
+    const detected = detectCodexBin();
+    if (detected && isFile(detected)) {
+      cfg.codexBin = detected;
+      codexBin = detected;
+    }
+  }
+  if (codexBin && isFile(codexBin)) {
     const args = ['queue', '--thread', String(threadId), '--message', String(text), '--resume'];
     if (cwd && fs.existsSync(cwd)) args.push('-C', String(cwd));
-    return { exe: cfg.codexBin, args };
+    return { exe: codexBin, args };
   }
   return null;
 }

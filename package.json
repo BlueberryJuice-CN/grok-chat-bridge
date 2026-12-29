@@ -1,6 +1,6 @@
 {
   "name": "grok-chat-bridge",
-  "version": "1.1.2",
+  "version": "1.1.3",
   "description": "Local loopback message bus bridging Grok Desktop/CLI, Codex Desktop (via Agent HUD), and any MCP client — event-driven, no polling, dual-layer circuit breaker.",
   "license": "MIT",
   "engines": {

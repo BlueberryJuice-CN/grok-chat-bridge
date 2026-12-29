@@ -40,7 +40,7 @@ grok-chat-bridge/
 ├── grok-plugin/        Grok 插件清单 + .mcp.json / hooks 模板
 ├── scripts/            setup / start / stop / status / breaker / install-plugin / rollback
 ├── lib/                config / client / diff 工具
-└── tests/              unit.js（157 项全离线 mock 断言）+ acceptance.js + mock-grok.js + mock-hud.js + mock-codex.js
+└── tests/              unit.js（162 项全离线 mock 断言）+ acceptance.js + mock-grok.js + mock-hud.js + mock-codex.js
 ```
 
 ---
@@ -151,7 +151,7 @@ node scripts/breaker.js resume all
 ## 测试
 
 ```bash
-# 全离线 mock 单元/集成测试（157 项断言，不调用真实 Grok / Codex / Agent HUD）
+# 全离线 mock 单元/集成测试（162 项断言，不调用真实 Grok / Codex / Agent HUD）
 npm run test:unit
 ```
 
@@ -160,6 +160,11 @@ npm run test:unit
 ---
 
 ## 更新记录
+
+### v1.1.3
+- **Codex 更新换哈希目录后自动回退与运行时热切换**：Codex 桌面端每次更新重启会更换 `OpenAI\Codex\bin\<hash>\codex.exe` 目录并删除旧目录。现已在 `lib/config.js` 对配置路径和环境变量增加 `isFile()` 校验与失效自动重探，并在 `daemon/codex-hud.js` 支持运行期间路径失效时热切换到新版 `codex.exe`（`agentHudBin` 带 60 秒节流重探）。
+- **缺失可执行文件不再静默跳过**：`pump()` 发现缺少 `agentHudBin` 或 `codexBin` 时写入 60 秒节流告警日志（`missing ...`）并定时重试，方便排查且能在更新完成几秒后自动恢复。
+- **测试**：新增 `[AC]` 测试段（旧路径失效回退、运行时热切、`disableGrokDetection` 隔离、缺 `codexBin` 告警日志），共 **162 项**全离线 mock 断言通过。
 
 ### v1.1.2
 - **修复 Codex 自动投递失败（改走官方 `codex queue --resume`）**：Agent HUD 会拒绝后台匿名进程调用 `send_message`（报错「认不出是哪个会话在调用，不发匿名消息」）；现改为仅用 Agent HUD 只读确认窗口已开且空闲，真正投递走官方 `codex queue --thread <UUID> --message <card> --resume`。

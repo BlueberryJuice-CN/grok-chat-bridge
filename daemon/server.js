@@ -1029,8 +1029,18 @@ function pump() {
         setTimer('codex:' + target.session_id, () => pump(), target._nextHudProbeAt - now + 20);
         continue;
       }
-      if (codexHud.resolveHudCommand(cfg) && codexHud.resolveCodexCommand(cfg, 'x', 'x')) {
+      const hasHud = !!codexHud.resolveHudCommand(cfg);
+      const hasCodex = !!codexHud.resolveCodexCommand(cfg, 'x', 'x');
+      if (hasHud && hasCodex) {
         deliverToCodex(m, target);
+      } else {
+        const missing = [!hasHud && 'agentHudBin', !hasCodex && 'codexBin'].filter(Boolean).join(',');
+        if (!target._lastMissingBinLogAt || now - target._lastMissingBinLogAt >= 60000) {
+          target._lastMissingBinLogAt = now;
+          log(`codex auto-deliver skipped ${m.id} -> ${target.session_id}: missing ${missing} (codexBin=${cfg.codexBin || '-'} agentHudBin=${cfg.agentHudBin || '-'})`);
+        }
+        target._nextHudProbeAt = now + cfg.codexIdleRetryMs;
+        setTimer('codex:' + target.session_id, () => pump(), cfg.codexIdleRetryMs);
       }
       continue;
     }

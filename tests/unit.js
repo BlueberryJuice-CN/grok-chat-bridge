@@ -15,6 +15,7 @@ const path = require('path');
 const assert = require('assert');
 const { spawn } = require('child_process');
 const { loadConfig } = require('../lib/config');
+const codexHud = require('../daemon/codex-hud');
 const { httpJson } = require('../lib/client');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -1132,6 +1133,143 @@ async function main() {
     const dl = Date.now() + 5000;
     while (Date.now() < dl && pDaemon.exitCode === null) await sleep(80);
     if (pDaemon.exitCode === null) { try { pDaemon.kill(); } catch (e) { /* ignore */ } }
+  }
+
+  /* ============ AC. 可执行路径失效自动回退与运行时热切 ============ */
+  console.log('\n[AC] 可执行路径失效自动回退与运行时热切');
+  const AC_TMP = path.join(TMP, 'codex-redetect-test');
+  const AC_LOCAL = path.join(AC_TMP, 'localappdata');
+  const AC_BIN_BASE = path.join(AC_LOCAL, 'OpenAI', 'Codex', 'bin');
+  const AC_NEW_DIR = path.join(AC_BIN_BASE, 'new-hash-123');
+  const AC_RG_DIR = path.join(AC_BIN_BASE, 'rg-only-999');
+  const AC_NEW_EXE = path.join(AC_NEW_DIR, 'codex.exe');
+  const AC_OLD_EXE = path.join(AC_BIN_BASE, 'old-deleted-000', 'codex.exe');
+  fs.mkdirSync(AC_NEW_DIR, { recursive: true });
+  fs.mkdirSync(AC_RG_DIR, { recursive: true });
+  fs.writeFileSync(AC_NEW_EXE, 'stub-codex-v1');
+  fs.writeFileSync(path.join(AC_RG_DIR, 'rg.exe'), 'stub-rg');
+  const futureSec = Date.now() / 1000 + 60;
+  fs.utimesSync(path.join(AC_RG_DIR, 'rg.exe'), futureSec, futureSec);
+
+  const origLocalAppData = process.env.LOCALAPPDATA;
+  const origBridgeCodexBin = process.env.BRIDGE_CODEX_BIN;
+  const origPath = process.env.PATH;
+  const origPathCap = process.env.Path;
+  try {
+    process.env.LOCALAPPDATA = AC_LOCAL;
+    delete process.env.BRIDGE_CODEX_BIN;
+    process.env.PATH = '';
+    if (origPathCap !== undefined) process.env.Path = '';
+
+    // AC1: 配置加载时写死的旧哈希路径失效，自动回退重探到新哈希目录 codex.exe（忽略无 codex.exe 的较新目录）
+    if (process.platform === 'win32') {
+      const acCfg = loadConfig({ codexBin: AC_OLD_EXE, disableGrokDetection: false });
+      ok(acCfg.codexBin === AC_NEW_EXE, `AC1 loadConfig 旧路径失效自动回退新哈希目录 (got=${acCfg.codexBin})`);
+
+      // AC2: 运行时热切：v1 被删并换成 v2 后，resolveCodexCommand 自动切到 v2 并回写 cfg.codexBin
+      const AC_V2_DIR = path.join(AC_BIN_BASE, 'hash-v2-456');
+      const AC_V2_EXE = path.join(AC_V2_DIR, 'codex.exe');
+      const liveCfg = { codexBin: AC_NEW_EXE, codexRunner: [], disableGrokDetection: false };
+      let cmd = codexHud.resolveCodexCommand(liveCfg, 't1', 'hello');
+      ok(cmd && cmd.exe === AC_NEW_EXE, 'AC2a 运行时初始命中 hash v1');
+      fs.unlinkSync(AC_NEW_EXE);
+      fs.mkdirSync(AC_V2_DIR, { recursive: true });
+      fs.writeFileSync(AC_V2_EXE, 'stub-codex-v2');
+      cmd = codexHud.resolveCodexCommand(liveCfg, 't1', 'hello');
+      ok(cmd && cmd.exe === AC_V2_EXE && liveCfg.codexBin === AC_V2_EXE, `AC2b v1 删除后热切换至 v2 并更新 cfg.codexBin (got=${cmd && cmd.exe})`);
+    } else {
+      ok(true, 'AC1/AC2 非 Windows 平台跳过 OpenAI/Codex/bin 哈希目录扫描');
+    }
+
+    // AC3: disableGrokDetection=true 时不越界探测
+    const disCfg = { codexBin: AC_OLD_EXE, codexRunner: [], disableGrokDetection: true };
+    const disCmd = codexHud.resolveCodexCommand(disCfg, 't1', 'hello');
+    ok(disCmd === null && disCfg.codexBin === AC_OLD_EXE, 'AC3 disableGrokDetection=true 时不越界探测真实本机路径');
+  } finally {
+    if (origLocalAppData === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = origLocalAppData;
+    if (origBridgeCodexBin === undefined) delete process.env.BRIDGE_CODEX_BIN; else process.env.BRIDGE_CODEX_BIN = origBridgeCodexBin;
+    if (origPath === undefined) delete process.env.PATH; else process.env.PATH = origPath;
+    if (origPathCap === undefined) delete process.env.Path; else process.env.Path = origPathCap;
+  }
+
+  // AC4: 缺 codexBin 时不再静默装死，写 missing codexBin 告警且消息保持 queued
+  const M_TMP = path.join(TMP, 'missing-codex-bin-test');
+  const M_DATA = path.join(M_TMP, 'data');
+  const M_MOCK = path.join(M_TMP, 'mock-hud');
+  const M_GROK = path.join(M_TMP, 'grok-home');
+  const M_DESK = path.join(M_TMP, 'desktop');
+  const M_PROJ = path.join(M_TMP, 'project-z');
+  for (const d of [M_DATA, M_MOCK, path.join(M_GROK, 'sessions'), M_DESK, M_PROJ]) fs.mkdirSync(d, { recursive: true });
+  const M_PORT = 19300 + Math.floor(Math.random() * 200);
+  const M_CFG = path.join(M_TMP, 'config.missing.json');
+  fs.writeFileSync(M_CFG, JSON.stringify({
+    port: M_PORT,
+    dataDir: M_DATA,
+    grokHome: M_GROK,
+    grokSessionsDir: path.join(M_GROK, 'sessions'),
+    desktopDataDir: M_DESK,
+    grokBin: '',
+    grokAppBin: '',
+    agentHudBin: '',
+    agentHudRunner: [NODE_BIN, MOCK_HUD_SCRIPT],
+    codexBin: '',
+    codexRunner: [],
+    codexPollMs: 300,
+    codexIdleRetryMs: 500,
+    disableGrokDetection: true,
+    grokRunner: [NODE_BIN, MOCK_SCRIPT],
+    grokAppRunner: [NODE_BIN, MOCK_SCRIPT],
+    grokEnv: { MOCK_DIR },
+    proxy: '',
+    hookToken: HOOK_TOKEN,
+    breakerLimit: 20,
+    breakerCooldownMs: 0,
+    breakerHardLimit: 0,
+    claimLeaseMs: 3000,
+    busyFallbackMs: 1000,
+    wakeTimeoutMs: 5000,
+    maxDeliverAttempts: 3,
+    defaultWaitTimeoutS: 3,
+    maxWaitTimeoutS: 8,
+    scanTtlMs: 0
+  }, null, 2));
+  const mDaemon = spawn(NODE_BIN, [path.join(ROOT, 'daemon', 'server.js')], {
+    cwd: ROOT,
+    env: Object.assign({}, process.env, { BRIDGE_CONFIG: M_CFG, MOCK_HUD_DIR: M_MOCK }),
+    stdio: 'ignore',
+    windowsHide: true
+  });
+  let mRt = null;
+  try {
+    const deadline = Date.now() + 9000;
+    while (Date.now() < deadline) {
+      await sleep(100);
+      try {
+        const hr = await httpJson(M_PORT, 'GET', '/v1/health', { timeoutMs: 800 });
+        if (hr.status === 200 && hr.data && hr.data.ok) {
+          mRt = JSON.parse(fs.readFileSync(path.join(M_DATA, 'daemon.json'), 'utf8'));
+          break;
+        }
+      } catch (e) { /* retry */ }
+    }
+    if (!mRt) throw new Error('missing-codex-bin test daemon failed to start');
+    const mApi = (method, pathname, body, timeoutMs) =>
+      httpJson(M_PORT, method, pathname, { token: mRt.token, body, timeoutMs: timeoutMs || 10000 });
+    await mApi('POST', '/v1/sessions/register', { session_id: 'codex-missing', client: 'codex', status: 'active', cwd: M_PROJ });
+    await mApi('POST', '/v1/sessions/register', { session_id: 'sender-ac', client: 'other', status: 'active', cwd: M_PROJ });
+    const mr = await mApi('POST', '/v1/send', { from: 'sender-ac', from_client: 'other', to: 'codex-missing', text: '缺二进制告警测试', stage: 's' });
+    const mm1 = mr.data.message_id;
+    const mLogPath = path.join(M_DATA, 'daemon.log');
+    await waitUntil(() => fs.existsSync(mLogPath) && /missing codexBin/.test(fs.readFileSync(mLogPath, 'utf8')), 3000, 'AC4 daemon.log 出现 missing codexBin 告警');
+    const mStatus = (await mApi('GET', `/v1/messages/${mm1}`)).data.message.status;
+    ok(mStatus === 'queued', `AC4 缺失 codexBin 时写告警日志且消息保持 queued (status=${mStatus})`);
+  } finally {
+    if (mRt) {
+      try { await httpJson(M_PORT, 'POST', '/v1/admin/shutdown', { token: mRt.token, body: {}, timeoutMs: 2000 }); } catch (e) { /* ignore */ }
+    }
+    const dl = Date.now() + 5000;
+    while (Date.now() < dl && mDaemon.exitCode === null) await sleep(80);
+    if (mDaemon.exitCode === null) { try { mDaemon.kill(); } catch (e) { /* ignore */ } }
   }
 
   console.log(`\n全部通过（${checks} 项断言）。临时数据: ${TMP}`);
