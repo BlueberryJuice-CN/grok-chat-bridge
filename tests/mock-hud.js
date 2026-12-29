@@ -50,6 +50,7 @@ process.stdin.on('data', (chunk) => {
       const name = msg.params && msg.params.name;
       const args = (msg.params && msg.params.arguments) || {};
       if (name === 'list_sessions') {
+        fs.appendFileSync(path.join(DIR, 'list_calls.jsonl'), JSON.stringify({ at: new Date().toISOString() }) + '\n');
         const st = readJson('state.json', { sessions: [] });
         send({
           jsonrpc: '2.0',

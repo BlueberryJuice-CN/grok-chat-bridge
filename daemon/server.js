@@ -1019,16 +1019,22 @@ function pump() {
       changed = true;
       continue;
     }
-    if (isHudTarget(target)) {
+    if (isCodexTarget(target)) {
       if (target.wake_in_flight || codexProbes.has(target.session_id)) continue;
       if (target.cooldown_until && target.cooldown_until > now) {
         setTimer('cooldown:' + target.session_id, () => pump(), target.cooldown_until - now + 20);
         continue;
       }
-      if (codexHud.resolveHudCommand(cfg)) deliverViaHud(m, target);
+      if (target._nextHudProbeAt && target._nextHudProbeAt > now) {
+        setTimer('codex:' + target.session_id, () => pump(), target._nextHudProbeAt - now + 20);
+        continue;
+      }
+      if (codexHud.resolveHudCommand(cfg) && codexHud.resolveCodexCommand(cfg, 'x', 'x')) {
+        deliverToCodex(m, target);
+      }
       continue;
     }
-    if (!isGrokTarget(target)) continue; // 其它 MCP 客户端：等它自己用 bridge_inbox / bridge_wait_reply 取
+    if (!isGrokTarget(target)) continue; // Antigravity / 其它 MCP 客户端：等对方通过 bridge_inbox / bridge_wait_reply 取走（绝不刷 HUD 匿名 send_message）
     if (hasQueuedInApp(target.session_id)) continue; // 前面还有消息在 app 外部队列里等确认：保持 FIFO，暂停后续投递
     if (target.wake_in_flight) continue;
     if (target.awaiting_continuation) {
@@ -1076,69 +1082,64 @@ function pump() {
   if (changed) store.saveState();
 }
 
-async function deliverViaHud(msg, target) {
-  if (!codexHud.resolveHudCommand(cfg)) return false;
+async function deliverToCodex(msg, target) {
+  if (!codexHud.resolveHudCommand(cfg) || !codexHud.resolveCodexCommand(cfg, 'x', 'x')) return false;
   if (codexProbes.has(target.session_id)) return false;
   if (target.wake_in_flight) return false;
-  const clientKind = target.client === 'antigravity' ? 'antigravity' : 'codex';
   codexProbes.add(target.session_id);
   let token = null;
+  let shouldRepump = false;
   try {
     const hudRes = await codexHud.listHudSessions(cfg, 10000);
     if (shuttingDown) return false;
-    const matched = codexHud.matchOpenHudSession(target, (hudRes && hudRes.sessions) || [], clientKind);
+    const matched = codexHud.matchOpenCodexSession(target, (hudRes && hudRes.sessions) || []);
     if (!matched.ok) {
-      log(`${clientKind} hud auto-deliver skipped ${msg.id} -> ${target.session_id}: ${matched.reason}`);
-      const retryMs = (clientKind === 'antigravity' && matched.reason === 'no_reachable_antigravity_window')
-        ? Math.max(cfg.codexIdleRetryMs, 60000)
-        : cfg.codexIdleRetryMs;
-      setTimer('hud:' + target.session_id, () => pump(), retryMs);
+      log(`codex auto-deliver skipped ${msg.id} -> ${target.session_id}: ${matched.reason}`);
+      target._nextHudProbeAt = Date.now() + cfg.codexIdleRetryMs;
+      setTimer('codex:' + target.session_id, () => pump(), cfg.codexIdleRetryMs);
       return false;
     }
     const hs = matched.session;
     if (hs.state !== 'idle') {
-      log(`${clientKind} target busy (${hs.state}) ${msg.id} -> ${target.session_id} hud=${hs.id}`);
-      setTimer('hud:' + target.session_id, () => pump(), cfg.codexPollMs);
+      log(`codex target busy (${hs.state}) ${msg.id} -> ${target.session_id} hud=${hs.id}`);
+      target._nextHudProbeAt = Date.now() + cfg.codexPollMs;
+      setTimer('codex:' + target.session_id, () => pump(), cfg.codexPollMs);
       return false;
     }
     // 二次检查状态（防等待 list_sessions 期间消息被取走/归档/熔断）
     if (msg.status !== 'queued' || target.archived || breaker.isPaused(state, msg.from, msg.to)) {
       return false;
     }
-    const viaTag = `agent-hud-${clientKind}`;
-    token = claimMessage(msg, viaTag, 30000);
+    token = claimMessage(msg, 'codex-queue', 35000);
     if (!token) return false;
     target.wake_in_flight = true;
     target.wake_token = token;
     store.saveState();
     const card = buildCard(msg);
-    const sendRes = await codexHud.sendHudMessage(cfg, hs.id, card, 15000);
-    target.hud_session_id = hs.id;
-    if (sendRes && sendRes.delivered === true && !sendRes.waitsForUser) {
-      markDelivered(msg, viaTag, { token, read: true });
+    const res = await codexHud.queueCodexMessage(cfg, hs.id, card, target.cwd, 30000);
+    if (res && res.ok === true) {
+      target.hud_session_id = hs.id;
+      markDelivered(msg, 'codex-queue', { token, read: true });
       target.cooldown_until = Date.now() + 2500;
+      target._nextHudProbeAt = 0;
       store.saveState();
-      log(`${clientKind} delivered ${msg.id} -> ${target.session_id} hud=${hs.id} by=${matched.matched_by}`);
+      shouldRepump = true;
+      log(`codex queued ${msg.id} -> ${target.session_id} thread=${hs.id} by=${matched.matched_by}`);
       return true;
     }
-    if (sendRes && (sendRes.waitsForUser === true || sendRes.delivered === null)) {
-      // 按 Agent HUD 协议：waitsForUser 或 delivered:null 绝不重发
-      msg.last_error = sendRes.reason || (sendRes.waitsForUser ? 'hud_waits_for_user' : 'hud_delivery_unconfirmed');
-      markDelivered(msg, `${viaTag}-held`, { token, read: false });
-      store.saveState();
-      log(`${clientKind} held/unconfirmed (no retry) ${msg.id} -> ${target.session_id}: ${msg.last_error}`);
-      return true;
-    }
-    requeueMessage(msg, (sendRes && sendRes.reason) || 'hud_send_failed');
+    requeueMessage(msg, (res && res.error) || 'codex_queue_failed');
+    target._nextHudProbeAt = Date.now() + cfg.codexPollMs;
+    setTimer('codex:' + target.session_id, () => pump(), cfg.codexPollMs);
     return false;
   } catch (e) {
     const errMsg = e && e.message ? e.message : String(e);
     if (token && msg.status === 'claimed' && msg.claim_token === token) {
-      requeueMessage(msg, 'hud_error: ' + errMsg);
+      requeueMessage(msg, 'codex_error: ' + errMsg);
     } else {
-      log(`${clientKind} hud probe error ${msg.id} -> ${target.session_id}: ${errMsg}`);
-      setTimer('hud:' + target.session_id, () => pump(), cfg.codexIdleRetryMs);
+      log(`codex probe error ${msg.id} -> ${target.session_id}: ${errMsg}`);
     }
+    target._nextHudProbeAt = Date.now() + cfg.codexIdleRetryMs;
+    setTimer('codex:' + target.session_id, () => pump(), cfg.codexIdleRetryMs);
     return false;
   } finally {
     codexProbes.delete(target.session_id);
@@ -1147,8 +1148,8 @@ async function deliverViaHud(msg, target) {
       target.wake_token = null;
       store.saveState();
     }
-    if (!shuttingDown) {
-      setTimer('pumpafterhud:' + target.session_id, () => pump(), 150);
+    if (!shuttingDown && shouldRepump) {
+      setTimer('pumpaftercodex:' + target.session_id, () => pump(), 150);
     }
   }
 }
@@ -1539,10 +1540,8 @@ function handleSend(body) {
         : (isGrokTarget(target)
           ? '已入队并触发事件驱动投递（空闲走唤醒，忙态等 Stop Hook 秒接）。'
           : (isCodexTarget(target)
-            ? '已入队，若目标 Codex 窗口已在桌面打开且空闲，将经 Agent HUD 自动送入该窗口；否则等待对方取信。'
-            : (target.client === 'antigravity'
-              ? '已入队，若目标 Antigravity 会话经 Agent HUD (agy acp) 启动且空闲，将自动送入；否则由对方通过 bridge_inbox / bridge_wait_reply 取走。'
-              : '已入队，对方通过 bridge_inbox / bridge_wait_reply 长连接取走。')))
+            ? '已入队，若目标 Codex 窗口已在桌面打开且空闲，将经官方 codex queue --resume 自动送入该窗口；否则等待对方取信。'
+            : '已入队，对方通过 bridge_inbox / bridge_wait_reply 长连接取走。'))
     }
   };
 }

@@ -878,24 +878,35 @@ async function main() {
     if (cDaemon.exitCode === null) { try { cDaemon.kill(); } catch (e) { /* ignore */ } }
   }
 
-  /* ============ AA. Codex 已开窗口空闲自动取信（经 Agent HUD MCP） ============ */
-  console.log('\n[AA] Codex 已开窗口空闲自动取信（经 Agent HUD MCP）');
+  /* ============ AA. Codex 已开窗口空闲自动取信（HUD 只读探测 + 官方 codex queue --resume） ============ */
+  console.log('\n[AA] Codex 已开窗口空闲自动取信（HUD 只读探测 + 官方 codex queue）');
   const H_TMP = path.join(TMP, 'codex-hud-test');
   const H_DATA = path.join(H_TMP, 'data');
   const H_MOCK = path.join(H_TMP, 'mock-hud');
+  const H_CODEX_MOCK = path.join(H_TMP, 'mock-codex');
   const H_GROK = path.join(H_TMP, 'grok-home');
   const H_DESK = path.join(H_TMP, 'desktop');
   const H_PROJ = path.join(H_TMP, 'project-x');
-  for (const d of [H_DATA, H_MOCK, path.join(H_GROK, 'sessions'), H_DESK, H_PROJ]) fs.mkdirSync(d, { recursive: true });
+  for (const d of [H_DATA, H_MOCK, H_CODEX_MOCK, path.join(H_GROK, 'sessions'), H_DESK, H_PROJ]) fs.mkdirSync(d, { recursive: true });
   const H_PORT = 18900 + Math.floor(Math.random() * 200);
   const H_CFG = path.join(H_TMP, 'config.hud.json');
   const MOCK_HUD_SCRIPT = path.join(__dirname, 'mock-hud.js');
+  const MOCK_CODEX_SCRIPT = path.join(__dirname, 'mock-codex.js');
   const writeHudState = (sessions) => fs.writeFileSync(path.join(H_MOCK, 'state.json'), JSON.stringify({ sessions }, null, 2));
-  const writeHudReply = (reply) => fs.writeFileSync(path.join(H_MOCK, 'send_reply.json'), JSON.stringify(reply));
-  const readHudSent = () => {
+  const readHudListCalls = () => {
     try {
-      return fs.readFileSync(path.join(H_MOCK, 'sent.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+      return fs.readFileSync(path.join(H_MOCK, 'list_calls.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
     } catch (e) { return []; }
+  };
+  const readCodexQueued = () => {
+    try {
+      return fs.readFileSync(path.join(H_CODEX_MOCK, 'queued.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    } catch (e) { return []; }
+  };
+  const setCodexFail = (on) => {
+    const p = path.join(H_CODEX_MOCK, 'fail.flag');
+    if (on) fs.writeFileSync(p, '1');
+    else if (fs.existsSync(p)) fs.unlinkSync(p);
   };
   fs.writeFileSync(H_CFG, JSON.stringify({
     port: H_PORT,
@@ -907,8 +918,10 @@ async function main() {
     grokAppBin: '',
     agentHudBin: '',
     agentHudRunner: [NODE_BIN, MOCK_HUD_SCRIPT],
-    codexPollMs: 250,
-    codexIdleRetryMs: 400,
+    codexBin: '',
+    codexRunner: [NODE_BIN, MOCK_CODEX_SCRIPT],
+    codexPollMs: 400,
+    codexIdleRetryMs: 800,
     disableGrokDetection: true,
     grokRunner: [NODE_BIN, MOCK_SCRIPT],
     grokAppRunner: [NODE_BIN, MOCK_SCRIPT],
@@ -928,7 +941,7 @@ async function main() {
   }, null, 2));
   const hDaemon = spawn(NODE_BIN, [path.join(ROOT, 'daemon', 'server.js')], {
     cwd: ROOT,
-    env: Object.assign({}, process.env, { BRIDGE_CONFIG: H_CFG, MOCK_HUD_DIR: H_MOCK }),
+    env: Object.assign({}, process.env, { BRIDGE_CONFIG: H_CFG, MOCK_HUD_DIR: H_MOCK, MOCK_CODEX_DIR: H_CODEX_MOCK }),
     stdio: 'ignore',
     windowsHide: true
   });
@@ -950,7 +963,7 @@ async function main() {
       httpJson(H_PORT, method, pathname, { token: hRt.token, body, timeoutMs: timeoutMs || 10000 });
     const hMsg = async (id) => (await hApi('GET', `/v1/messages/${id}`)).data.message;
 
-    // 1. 未打开的 Codex 会话（HUD 提示"会在 Codex 桌面版里打开这个对话"）绝不新开/投递
+    // AA1. 未打开的 Codex 会话绝不新开/投递，且遵守退避不刷屏
     writeHudState([{
       client: 'codex',
       id: '01999999-closed-uuid',
@@ -966,10 +979,11 @@ async function main() {
     let hr = await hApi('POST', '/v1/send', { from: 'grok-shell', from_client: 'other', to: 'gpt-6.3astra', text: '测试不新开', stage: '3.1' });
     const hm1 = hr.data.message_id;
     await sleep(650);
-    ok(readHudSent().length === 0, 'AA1 未打开的 Codex 对话绝不触发 HUD send_message（不新开 Codex）');
+    ok(readCodexQueued().length === 0, 'AA1 未打开的 Codex 对话绝不触发 codex queue（不新开 Codex）');
     ok((await hMsg(hm1)).status === 'queued', 'AA1 消息保持 queued 等待窗口打开');
+    ok(readHudListCalls().length <= 2, `AA1 遵守退避不刷屏 (list_sessions=${readHudListCalls().length} 次)`);
 
-    // 2. 已打开但 running 态先不投；切换 idle 后自动匹配非 codex-main 的 gpt-6.3astra 并送达
+    // AA2. 已打开但 running 态先不投；切换 idle 后自动走官方 codex queue --thread <UUID> --message ... --resume
     writeHudState([{
       client: 'codex',
       id: '01a2be23-open-uuid',
@@ -980,8 +994,8 @@ async function main() {
       state: 'running',
       title: '负责修正复杂结构的专属救场会话'
     }]);
-    await sleep(550);
-    ok(readHudSent().length === 0, 'AA2 Codex 忙（running）时暂不投递');
+    await sleep(700);
+    ok(readCodexQueued().length === 0, 'AA2 Codex 忙（running）时暂不投递');
     ok((await hMsg(hm1)).status === 'queued', 'AA2 忙时消息仍为 queued');
 
     writeHudState([{
@@ -996,20 +1010,21 @@ async function main() {
     }]);
     await waitUntil(async () => (await hMsg(hm1)).status === 'delivered', 4000, 'AA2 空闲后自动投递');
     const hm1Done = await hMsg(hm1);
-    ok(hm1Done.delivered_via === 'agent-hud-codex', 'AA2 delivered_via=agent-hud-codex');
-    const sent1 = readHudSent();
-    ok(sent1.length === 1 && sent1[0].args.to === '01a2be23-open-uuid' && sent1[0].args.require_reply === false, 'AA2 匹配非 codex-main 的真实 UUID 且 require_reply=false');
+    ok(hm1Done.delivered_via === 'codex-queue', 'AA2 delivered_via=codex-queue');
+    const q1 = readCodexQueued();
+    ok(q1.length === 1 && q1[0].subcommand === 'queue' && q1[0].thread === '01a2be23-open-uuid' && q1[0].resume === true, 'AA2 调起官方 codex queue --thread <UUID> --resume');
 
-    // 3. waitsForUser: true 时只发一次、标 agent-hud-codex-held、绝不重发
-    writeHudReply({ delivered: true, waitsForUser: true, reason: '等待用户确认' });
+    // AA3. codex queue 失败时 requeue 并遵守退避（不会瞬间 3 连炸打成 failed），恢复后自动重试成功
     await sleep(2700); // 等过 2.5s cooldown
-    hr = await hApi('POST', '/v1/send', { from: 'grok-shell', from_client: 'other', to: 'gpt-6.3astra', text: '测试 waitsForUser 不重发', stage: '3.1' });
+    setCodexFail(true);
+    hr = await hApi('POST', '/v1/send', { from: 'grok-shell', from_client: 'other', to: 'gpt-6.3astra', text: '测试失败退避与重试', stage: '3.1' });
     const hm2 = hr.data.message_id;
-    await waitUntil(async () => (await hMsg(hm2)).status === 'delivered', 4000, 'AA3 waitsForUser 标记 held');
-    const hm2Done = await hMsg(hm2);
-    ok(hm2Done.delivered_via === 'agent-hud-codex-held', 'AA3 waitsForUser 标为 agent-hud-codex-held');
-    await sleep(600);
-    ok(readHudSent().length === 2, 'AA3 绝不重复发送同一条 waitsForUser 消息');
+    await sleep(260);
+    const hm2Mid = await hMsg(hm2);
+    ok(hm2Mid.status === 'queued' && hm2Mid.attempts === 1, `AA3 失败后 requeue 且遵守退避未连炸 (status=${hm2Mid.status} attempts=${hm2Mid.attempts})`);
+    setCodexFail(false);
+    await waitUntil(async () => (await hMsg(hm2)).status === 'delivered', 4000, 'AA3 故障恢复后自动重试成功');
+    ok((await hMsg(hm2)).delivered_via === 'codex-queue' && readCodexQueued().length === 2, 'AA3 重试后经 codex-queue 成功送达');
   } finally {
     if (hRt) {
       try { await httpJson(H_PORT, 'POST', '/v1/admin/shutdown', { token: hRt.token, body: {}, timeoutMs: 2000 }); } catch (e) { /* ignore */ }
@@ -1019,8 +1034,8 @@ async function main() {
     if (hDaemon.exitCode === null) { try { hDaemon.kill(); } catch (e) { /* ignore */ } }
   }
 
-  /* ============ AB. Grok 桌面可见 --session-send 优先 + Antigravity 经 Agent HUD 投递 ============ */
-  console.log('\n[AB] Grok 桌面可见 --session-send 优先 + Antigravity 经 Agent HUD 投递');
+  /* ============ AB. Grok 桌面可见 --session-send 优先 + Antigravity 零空转不调 HUD ============ */
+  console.log('\n[AB] Grok 桌面可见 --session-send 优先 + Antigravity 零空转');
   const P_TMP = path.join(TMP, 'desktop-pref-antigravity-test');
   const P_DATA = path.join(P_TMP, 'data');
   const P_MOCK = path.join(P_TMP, 'mock-hud');
@@ -1030,10 +1045,9 @@ async function main() {
   for (const d of [P_DATA, P_MOCK, path.join(P_GROK, 'sessions'), P_DESK, P_PROJ]) fs.mkdirSync(d, { recursive: true });
   const P_PORT = 19100 + Math.floor(Math.random() * 200);
   const P_CFG = path.join(P_TMP, 'config.pref.json');
-  const writePState = (sessions) => fs.writeFileSync(path.join(P_MOCK, 'state.json'), JSON.stringify({ sessions }, null, 2));
-  const readPSent = () => {
+  const readPListCalls = () => {
     try {
-      return fs.readFileSync(path.join(P_MOCK, 'sent.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+      return fs.readFileSync(path.join(P_MOCK, 'list_calls.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
     } catch (e) { return []; }
   };
   fs.writeFileSync(P_CFG, JSON.stringify({
@@ -1046,8 +1060,10 @@ async function main() {
     grokAppBin: '',
     agentHudBin: '',
     agentHudRunner: [NODE_BIN, MOCK_HUD_SCRIPT],
-    codexPollMs: 250,
-    codexIdleRetryMs: 400,
+    codexBin: '',
+    codexRunner: [NODE_BIN, MOCK_CODEX_SCRIPT],
+    codexPollMs: 300,
+    codexIdleRetryMs: 500,
     desktopPreferSessionSend: true,
     disableGrokDetection: true,
     grokRunner: [NODE_BIN, MOCK_SCRIPT],
@@ -1100,47 +1116,15 @@ async function main() {
     const stopRes = await pHook('stop', { sessionId: 'g-pref-1', promptId: 'p-ab1', reason: 'end_turn', cwd: P_PROJ });
     ok(stopRes.status === 200 && !stopRes.data.decision, 'AB1 desktopPreferSessionSend 下 Stop Hook 放行不隐身 block');
     await waitUntil(async () => (await pMsg(pm1)).status === 'delivered', 4000, 'AB1 随后经 --session-send 投递');
-    const pm1Done = await pMsg(pm1);
-    ok(pm1Done.delivered_via === 'grok-session-send', 'AB1 delivered_via=grok-session-send（可见进窗）');
+    ok((await pMsg(pm1)).delivered_via === 'grok-session-send', 'AB1 delivered_via=grok-session-send（可见进窗）');
 
-    // AB2: Antigravity 原生桌面 reachable:null 绝不侵入
-    writePState([{
-      client: 'antigravity',
-      id: 'antigravity:native-uuid',
-      model: 'gemini-4-neon',
-      project: P_PROJ,
-      reachable: null,
-      reason: '仅当会话由 Agent HUD 通过 agy acp 启动时，Antigravity 才会接收消息。',
-      state: 'idle',
-      title: '原生桌面会话'
-    }]);
+    // AB2: Antigravity 目标有 queued 消息时绝不空转拉起 HUD 进程（彻底杜绝 0.45s 刷屏）
     await pApi('POST', '/v1/sessions/register', { session_id: 'hakimi-v2-chassis', client: 'antigravity', status: 'active', cwd: P_PROJ });
-    pr = await pApi('POST', '/v1/send', { from: 'sender-ab', from_client: 'other', to: 'hakimi-v2-chassis', text: '原生不侵入测试', stage: 's' });
+    pr = await pApi('POST', '/v1/send', { from: 'sender-ab', from_client: 'other', to: 'hakimi-v2-chassis', text: '零空转测试', stage: 's' });
     const pm2 = pr.data.message_id;
-    await sleep(550);
-    ok(readPSent().length === 0, 'AB2 Antigravity 原生桌面 reachable:null 绝不触发 HUD 投递');
-    ok((await pMsg(pm2)).status === 'queued', 'AB2 原生桌面消息安全保持 queued');
-
-    // AB3: Antigravity 经 Agent HUD (agy acp) 启动且 reachable:true + idle 时自动进窗
-    writePState([{
-      client: 'antigravity',
-      id: 'antigravity:acp-uuid',
-      model: 'gemini-4-neon',
-      project: P_PROJ,
-      reachable: true,
-      reason: 'Agent HUD 通过 agy acp 启动，空闲时接收消息。',
-      state: 'idle',
-      title: 'ACP 会话'
-    }]);
-    // 给一个绑定到该 ACP 会话的新目标立刻触发投递
-    await pApi('POST', '/v1/sessions/register', { session_id: 'hakimi-acp', client: 'antigravity', status: 'active', cwd: P_PROJ });
-    pr = await pApi('POST', '/v1/send', { from: 'sender-ab', from_client: 'other', to: 'hakimi-acp', text: 'ACP 自动进窗测试', stage: 's' });
-    const pm3 = pr.data.message_id;
-    await waitUntil(async () => (await pMsg(pm3)).status === 'delivered', 4000, 'AB3 ACP 空闲自动投递');
-    const pm3Done = await pMsg(pm3);
-    ok(pm3Done.delivered_via === 'agent-hud-antigravity', 'AB3 delivered_via=agent-hud-antigravity');
-    const sentP = readPSent();
-    ok(sentP.length >= 1 && sentP.some((x) => x.args.to === 'antigravity:acp-uuid'), 'AB3 精准投递到 reachable:true 的 Antigravity ACP UUID');
+    await sleep(600);
+    ok(readPListCalls().length === 0, 'AB2 Antigravity 消息不触发任何 HUD 进程（零空转刷屏）');
+    ok((await pMsg(pm2)).status === 'queued', 'AB2 Antigravity 消息安全保持 queued 等 bridge_inbox/wait_reply');
   } finally {
     if (pRt) {
       try { await httpJson(P_PORT, 'POST', '/v1/admin/shutdown', { token: pRt.token, body: {}, timeoutMs: 2000 }); } catch (e) { /* ignore */ }

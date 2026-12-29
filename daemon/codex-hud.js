@@ -11,6 +11,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
+const { grokChildEnv } = require('../lib/config');
 
 function resolveHudCommand(cfg) {
   if (cfg && Array.isArray(cfg.agentHudRunner) && cfg.agentHudRunner.length) {
@@ -286,10 +287,70 @@ function matchOpenCodexSession(target, hudSessions) {
   return matchOpenHudSession(target, hudSessions, 'codex');
 }
 
+function resolveCodexCommand(cfg, threadId, text, cwd) {
+  if (cfg && Array.isArray(cfg.codexRunner) && cfg.codexRunner.length) {
+    return {
+      exe: cfg.codexRunner[0],
+      args: cfg.codexRunner.slice(1).concat(['queue', '--thread', String(threadId), '--message', String(text), '--resume'])
+    };
+  }
+  if (cfg && cfg.codexBin && fs.existsSync(cfg.codexBin)) {
+    const args = ['queue', '--thread', String(threadId), '--message', String(text), '--resume'];
+    if (cwd && fs.existsSync(cwd)) args.push('-C', String(cwd));
+    return { exe: cfg.codexBin, args };
+  }
+  return null;
+}
+
+function queueCodexMessage(cfg, threadId, text, cwd, timeoutMs = 30000) {
+  const cmd = resolveCodexCommand(cfg, threadId, text, cwd);
+  if (!cmd) return Promise.resolve({ ok: false, error: 'codex_bin_not_configured' });
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(cmd.exe, cmd.args, {
+        cwd: (cwd && fs.existsSync(cwd)) ? cwd : (cfg && cfg.root ? cfg.root : process.cwd()),
+        env: grokChildEnv(cfg || {}),
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
+    } catch (e) {
+      return resolve({ ok: false, error: 'codex_spawn_error: ' + e.message });
+    }
+    let settled = false;
+    let stdout = '';
+    let stderr = '';
+    let timer = null;
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      if (timer) { clearTimeout(timer); timer = null; }
+      resolve(res);
+    };
+    timer = setTimeout(() => {
+      try { if (child.exitCode === null) child.kill(); } catch (e) { /* ignore */ }
+      finish({ ok: false, error: `codex_queue_timeout after ${timeoutMs}ms` });
+    }, timeoutMs);
+    if (timer.unref) timer.unref();
+    if (child.stdout) child.stdout.on('data', (d) => { if (stdout.length < 32768) stdout += d.toString('utf8'); });
+    if (child.stderr) child.stderr.on('data', (d) => { if (stderr.length < 32768) stderr += d.toString('utf8'); });
+    child.on('error', (e) => finish({ ok: false, error: 'codex_spawn_error: ' + e.message }));
+    child.on('exit', (code) => {
+      if (code === 0) {
+        finish({ ok: true, stdout: stdout.trim(), stderr: stderr.trim() });
+      } else {
+        finish({ ok: false, code, error: (stderr || stdout || 'codex_queue_failed').trim().slice(0, 500) });
+      }
+    });
+  });
+}
+
 module.exports = {
   resolveHudCommand,
   listHudSessions,
   sendHudMessage,
+  resolveCodexCommand,
+  queueCodexMessage,
   isOpenHudWindow,
   matchOpenHudSession,
   isOpenCodexWindow,

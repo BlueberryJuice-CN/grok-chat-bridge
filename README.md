@@ -9,8 +9,8 @@
 A lightweight, loopback-only (`127.0.0.1`) event-driven message bus that connects:
 
 - **Grok Desktop & Grok CLI** sessions (auto-discovers existing desktop sessions via `sessions_index.json` + `~/.grok/sessions/**/summary.json`, delivers visibly via official `grok-app --session-send` when `desktopPreferSessionSend: true` — or `Stop` hook fast-path — with a FIFO `queued_in_app` state machine);
-- **Codex Desktop** already-open windows (auto-delivers when `idle` via the local official Agent HUD MCP stdio server — **never** opens closed threads or spawns new Codex instances);
-- **Antigravity** (`agy acp` sessions auto-deliver when `reachable: true` and `idle` via Agent HUD MCP; native Antigravity Desktop windows with `reachable: null` retrieve messages via `bridge_wait_reply` or `bridge_inbox` — **never** probes private Antigravity Language Server ports or credentials).
+- **Codex Desktop** already-open windows (reads open/idle status via Agent HUD MCP, then delivers via the official **`codex queue --thread <UUID> --message <card> --resume`** CLI — avoids Agent HUD's anonymous `send_message` rejection and **never** opens closed threads);
+- **Antigravity** (retrieves messages safely via `bridge_wait_reply` long-lived HTTP wait or `bridge_inbox`, with zero background HUD polling — **never** probes private Antigravity Language Server ports or credentials).
 
 Messages are designed to be **short incremental cards** carrying a `stage` tag and local file path pointers (`files`), instead of pasting large conversation histories between agents.
 
@@ -34,13 +34,13 @@ grok-chat-bridge/
 │   ├── server.js       HTTP bus + Hook endpoints + routing/wake/wait_reply + single-instance lock
 │   ├── sessions.js     Read-only scanner for ~/.grok/sessions/**/summary.json & desktop sessions_index.json
 │   ├── breaker.js      Dual-layer anti-loop circuit breaker (soft cooldown + hard limit)
-│   ├── codex-hud.js    Stdio MCP client for Agent HUD (already-open idle Codex windows only)
+│   ├── codex-hud.js    Read-only Agent HUD window probe + official codex queue --resume sender
 │   └── store.js        Atomic JSON persistence (state.json / messages.json) + idempotency keys
 ├── mcp/server.js       Unified MCP stdio server exposing 5 bridge_* tools
 ├── grok-plugin/        Grok plugin manifest + .mcp.json & hooks templates
 ├── scripts/            setup / start / stop / status / breaker / install-plugin / rollback
 ├── lib/                config / client / diff helpers
-└── tests/              unit.js (158 offline mock assertions) + acceptance.js + mock-grok.js + mock-hud.js
+└── tests/              unit.js (157 offline mock assertions) + acceptance.js + mock-grok.js + mock-hud.js + mock-codex.js
 ```
 
 ---
@@ -89,7 +89,7 @@ BRIDGE_CLIENT = "codex"
 BRIDGE_SESSION_ID = "codex-main"
 ```
 
-When `agentHudBin` is configured (or auto-detected), any queued message addressed to a `client: "codex"` session is automatically forwarded once a matching **already-open, idle** Codex Desktop window is found via Agent HUD MCP. Matching order: explicit `hud_session_id` → exact `session_id` → `cwd === project` (tie-broken uniquely by alias/title/model tokens). Busy windows (`running` / `waitingForApproval`) are retried every `codexPollMs`; closed conversations are **never** auto-opened.
+When `agentHudBin` and `codexBin` are configured (or auto-detected), any queued message addressed to a `client: "codex"` session checks Agent HUD read-only for a matching **already-open, idle** Codex Desktop window and then delivers via the official **`codex queue --thread <UUID> --message <card> --resume`** command (Agent HUD refuses anonymous `send_message` calls from background daemons). Matching order: explicit `hud_session_id` → exact `session_id` → `cwd === project` (tie-broken uniquely by alias/title/model tokens). Busy windows (`running` / `waitingForApproval`) wait with `_nextHudProbeAt` backoff (`codexPollMs`); closed conversations are **never** auto-opened.
 
 ### Connecting Antigravity / Any Other MCP Client
 
@@ -111,7 +111,7 @@ Add a user plugin or MCP config entry pointing to `mcp/server.js`:
 }
 ```
 
-Do **not** enable any Antigravity private Language Server toggle. Sessions launched via **Agent HUD (`agy acp`)** (`reachable: true`) receive queued messages automatically when `idle`. Native Antigravity Desktop sessions (`reachable: null`) receive replies safely via `bridge_wait_reply` (long-lived HTTP wait) or `bridge_inbox`.
+Do **not** enable any Antigravity private Language Server toggle. Antigravity sessions retrieve queued messages safely via `bridge_wait_reply` (long-lived HTTP wait) or `bridge_inbox` with zero background HUD polling.
 
 ---
 
@@ -151,7 +151,7 @@ node scripts/breaker.js resume all
 ## Testing
 
 ```bash
-# Fully offline mock test suite (158 assertions; does not call real Grok, Codex, or Agent HUD)
+# Fully offline mock test suite (157 assertions; does not call real Grok, Codex, or Agent HUD)
 npm run test:unit
 ```
 
@@ -160,6 +160,11 @@ npm run test:unit
 ---
 
 ## Changelog
+
+### v1.1.2
+- **Fixed Codex delivery (`codex queue --resume`)**: Replaced anonymous Agent HUD `send_message` calls (which Agent HUD rejects from background daemons with *"Agent HUD cannot identify which session is calling"*) with the official OpenAI Codex CLI `codex queue --thread <UUID> --message <card> --resume` command, keeping Agent HUD strictly read-only to confirm the window is already open and `idle`.
+- **Fixed HUD probe spin loop**: Added per-session `_nextHudProbeAt` backoff and only re-triggered `pump()` from `finally` after a successful delivery; removed idle HUD polling for Antigravity targets (eliminates ~2 probes/sec log spam).
+- **Tests**: Added `tests/mock-codex.js`, recorded `list_sessions` calls in `tests/mock-hud.js`, and verified backoff & zero-spin guarantees (`157` passing offline assertions).
 
 ### v1.1.1
 - **Visible Grok Desktop delivery (`desktopPreferSessionSend: true`)**: Stop Hook passes through on Grok Desktop sessions and schedules `pump()` 120ms later so messages arrive via official `grok-app --session-send` visibly in the window (fixes turns appearing silently stuck/unresponsive when injected solely via hidden `Stop` hook blocks).

@@ -9,8 +9,8 @@
 一个轻量级、仅监听本机回环（`127.0.0.1`）的事件驱动跨应用/跨会话消息总线，用来打通：
 
 - **Grok 桌面端与 CLI** 会话（只读扫描 `sessions_index.json` 与 `~/.grok/sessions/**/summary.json` 免重建导入老会话；开启 `desktopPreferSessionSend: true` 后桌面端优先通过官方 `grok-app --session-send` 可见进窗，带 FIFO `queued_in_app` 状态机防乱序）；
-- **Codex 桌面端** 已打开窗口（经本机官方 Agent HUD MCP stdio 接口在窗口 `idle` 空闲时自动送入，**绝不**打开未开对话或新开 Codex 实例）；
-- **Antigravity**（通过 Agent HUD `agy acp` 启动且 `reachable: true` 的会话空闲时自动进窗；原生桌面窗 `reachable: null` 通过 `bridge_wait_reply` 长连接事件等回执或 `bridge_inbox` 收信，**绝不**探测或调用任何 Antigravity 私有 Language Server 端口与凭证）。
+- **Codex 桌面端** 已打开窗口（用 Agent HUD 只读确认窗口已开且 `idle` 空闲，再通过官方 **`codex queue --thread <UUID> --message <card> --resume`** 投递——避开 Agent HUD 拒绝匿名 `send_message` 的限制，且**绝不**打开未开对话）；
+- **Antigravity**（通过 `bridge_wait_reply` 长连接事件等回执或 `bridge_inbox` 安全收信，零后台 HUD 空转探测，**绝不**探测或调用任何 Antigravity 私有 Language Server 端口与凭证）。
 
 消息只传**精简增量短卡片**（携带 `stage` 标签和本地文件路径指针 `files`），不搬运大段历史上下文。
 
@@ -34,13 +34,13 @@ grok-chat-bridge/
 │   ├── server.js       HTTP 总机 + Hook 端点 + 路由/唤醒/长连接等待/单实例锁
 │   ├── sessions.js     只读扫描 ~/.grok/sessions/**/summary.json 与桌面 sessions_index.json
 │   ├── breaker.js      双层防死循环熔断器（软冷却自动续发 + 累计硬刹车）
-│   ├── codex-hud.js    Agent HUD 官方 MCP stdio 客户端（仅投递已打开且空闲的 Codex 窗口）
+│   ├── codex-hud.js    Agent HUD 只读查窗 + 官方 codex queue --resume 投递
 │   └── store.js        state.json / messages.json 原子落盘 + 幂等键
 ├── mcp/server.js       统一 MCP stdio server（5 个 bridge_* 工具）
 ├── grok-plugin/        Grok 插件清单 + .mcp.json / hooks 模板
 ├── scripts/            setup / start / stop / status / breaker / install-plugin / rollback
 ├── lib/                config / client / diff 工具
-└── tests/              unit.js（158 项全离线 mock 断言）+ acceptance.js + mock-grok.js + mock-hud.js
+└── tests/              unit.js（157 项全离线 mock 断言）+ acceptance.js + mock-grok.js + mock-hud.js + mock-codex.js
 ```
 
 ---
@@ -89,7 +89,7 @@ BRIDGE_CLIENT = "codex"
 BRIDGE_SESSION_ID = "codex-main"
 ```
 
-配置好 `agentHudBin`（或自动探测到本机 Agent HUD）后，队列里发给任意 `client: "codex"` 会话的消息都会在找到匹配的 **已打开且空闲** 的 Codex 桌面窗口时自动送入。匹配顺序：显式 `hud_session_id` → 精确 `session_id` → `cwd === project`（同项目多窗按别名/标题/模型词段唯一命中）。忙时（`running` / `waitingForApproval`）每 `codexPollMs` 重试；未打开的对话**绝不**自动打开。
+配置好 `agentHudBin` 与 `codexBin`（或自动探测）后，队列里发给任意 `client: "codex"` 会话的消息会先只读调用 Agent HUD 确认存在匹配的 **已打开且空闲** 的 Codex 桌面窗口，再通过官方 **`codex queue --thread <UUID> --message <card> --resume`** 送入（因为 Agent HUD 会拒绝后台匿名进程调用 `send_message`）。匹配顺序：显式 `hud_session_id` → 精确 `session_id` → `cwd === project`（同项目多窗按别名/标题/模型词段唯一命中）。忙时（`running` / `waitingForApproval`）带 `_nextHudProbeAt` 退避等待；未打开的对话**绝不**自动打开。
 
 ### 接入 Antigravity 或其他 MCP 客户端
 
@@ -111,7 +111,7 @@ BRIDGE_SESSION_ID = "codex-main"
 }
 ```
 
-请**不要**开启任何 Antigravity 私有 Language Server 开关。通过 **Agent HUD（`agy acp`）** 启动的会话（`reachable: true`）空闲时会自动收到队列消息；原生 Antigravity 桌面会话（`reachable: null`）通过 `bridge_wait_reply`（长连接等待回执）或 `bridge_inbox` 安全收信。
+请**不要**开启任何 Antigravity 私有 Language Server 开关。Antigravity 会话通过 `bridge_wait_reply`（长连接等待回执）或 `bridge_inbox` 安全收信，后台不再对其空转探测 HUD。
 
 ---
 
@@ -151,7 +151,7 @@ node scripts/breaker.js resume all
 ## 测试
 
 ```bash
-# 全离线 mock 单元/集成测试（158 项断言，不调用真实 Grok / Codex / Agent HUD）
+# 全离线 mock 单元/集成测试（157 项断言，不调用真实 Grok / Codex / Agent HUD）
 npm run test:unit
 ```
 
@@ -160,6 +160,11 @@ npm run test:unit
 ---
 
 ## 更新记录
+
+### v1.1.2
+- **修复 Codex 自动投递失败（改走官方 `codex queue --resume`）**：Agent HUD 会拒绝后台匿名进程调用 `send_message`（报错「认不出是哪个会话在调用，不发匿名消息」）；现改为仅用 Agent HUD 只读确认窗口已开且空闲，真正投递走官方 `codex queue --thread <UUID> --message <card> --resume`。
+- **修复 HUD 高频刷屏死循环**：增加 `_nextHudProbeAt` 退避时间戳，`finally` 仅在投递成功时重调 `pump()`，并移除对 Antigravity 目标的后台 HUD 空转探测。
+- **测试**：新增 `tests/mock-codex.js`，在 `tests/mock-hud.js` 记录 `list_sessions` 次数，校验退避防刷屏与零空转保证（**157 项**离线断言全过）。
 
 ### v1.1.1
 - **Grok 桌面端改用可见 `--session-send` 优先（`desktopPreferSessionSend: true`）**：桌面端 `Stop` Hook 不再隐身 `block` 吞信，放行当前回合 120ms 后由总机统一走官方 `grok-app --session-send` 可见进窗，修复界面看起来没反应的问题。

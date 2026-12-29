@@ -8,6 +8,8 @@
   "desktopDataDir": "",
   "agentHudBin": "",
   "agentHudRunner": [],
+  "codexBin": "",
+  "codexRunner": [],
   "codexPollMs": 3000,
   "codexIdleRetryMs": 15000,
   "desktopPreferSessionSend": true,
